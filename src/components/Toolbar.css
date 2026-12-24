@@ -1,0 +1,27 @@
+.toolbar {height: 100%; display: flex; flex-direction: column; background: var(--frame); user-select: none}
+
+.tabs {height: 40px; flex: none; display: flex; align-items: end; gap: 2px; padding: 0 8px; overflow-x: auto; scrollbar-width: none}
+.tab {display: flex; align-items: center; height: 34px; flex: 0 1 220px; min-width: 88px; border-radius: 9px 9px 0 0; color: var(--muted)}
+.tab:hover {background: var(--hover)}
+.tab.active {background: var(--surface); color: var(--text)}
+.tab.agent {box-shadow: inset 0 2px 0 var(--accent)}
+.tabMain {flex: 1; min-width: 0; height: 100%; display: flex; align-items: center; gap: 8px; padding: 0 4px 0 12px; text-align: left; font-size: 12.5px}
+.tabMain img, .tabMain .icon, .spinner {width: 15px; height: 15px; flex: none}
+.tabTitle {overflow: hidden; white-space: nowrap; text-overflow: ellipsis}
+.tabClose {width: 20px; height: 20px; margin-right: 7px; flex: none; border-radius: 5px; display: grid; place-items: center; opacity: .6}
+.tabClose:hover {background: var(--hover); opacity: 1}
+.tabClose .icon {width: 12px; height: 12px}
+.newTab {margin: 0 0 3px 4px; flex: none}
+
+.controls {height: 46px; flex: none; display: flex; align-items: center; gap: 4px; padding: 0 8px; background: var(--surface)}
+.address {flex: 1; min-width: 0; height: 32px; margin: 0 6px; padding: 0 14px; border: 1px solid transparent; border-radius: 16px; background: var(--field); color: var(--text); font: inherit; font-size: 13.5px}
+.address:focus {outline: none; border-color: var(--accent); background: var(--surface)}
+
+.bookmarks {height: 34px; flex: none; display: flex; align-items: center; gap: 2px; padding: 0 10px 4px; background: var(--surface); overflow-x: auto; scrollbar-width: none}
+.bookmark {position: relative; flex: none; display: flex; align-items: center; border-radius: 7px; font-size: 12.5px}
+.bookmark:hover, .bookmark:focus-within {background: var(--hover)}
+.bookmark > button:first-child {max-width: 170px; height: 26px; padding: 0 22px 0 9px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis}
+.bookmarkRemove {position: absolute; right: 3px; width: 18px; height: 18px; display: grid; place-items: center; border-radius: 5px; opacity: 0}
+.bookmark:hover .bookmarkRemove, .bookmarkRemove:focus-visible {opacity: .7}
+.bookmarkRemove:hover {background: var(--hover)}
+.bookmarkRemove .icon {width: 10px; height: 10px}

@@ -3,6 +3,9 @@
 ## Build/Test Commands
 - `npm start` - Start development server
 - `npm run build` - Build for production
+- `npm run typecheck` - Check types
+- `npm test` - Run unit tests
+- `npm run test:e2e` - Run the real app against test pages (needs ImageMagick, and a display or `xvfb-run`)
 - `npm run lint` - Run ESLint
 - `npm run format` - Fix ESLint issues automatically
 - `npm run clean` - Clean build artifacts and node_modules
@@ -19,7 +22,11 @@
 - Error handling: Use try/catch with console.error
 
 ## TypeScript
-- Types defined in shared electron/src state files
-- Shared RPC definitions between main and renderer
+- Types used by both main and renderer are in `shared/types.ts`, including the calls each UI view may make
 - Use 'as const' for immutable objects
 - Prefer explicit types over 'any'
+
+## Security
+- Websites load in views without a preload script. Only the toolbar and sidebar get `window.nohands`
+- API keys stay in the main process
+- The agent sees pages only through screenshots. Don't give models page content or structure

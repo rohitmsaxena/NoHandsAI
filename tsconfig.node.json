@@ -1,8 +1,9 @@
 {
     "compilerOptions": {
-        "target": "es2022",
-        "lib": ["es2022"],
-        "module": "es2022",
+        "target": "es2024",
+        "lib": ["es2024"],
+        "types": ["node"],
+        "module": "esnext",
         "skipLibCheck": true,
 
         "esModuleInterop": true,
@@ -16,7 +17,6 @@
         "moduleResolution": "bundler",
         "resolveJsonModule": false,
         "isolatedModules": true,
-        "composite": true,
 
         "strict": true,
         "strictNullChecks": true,
@@ -26,6 +26,8 @@
         "noImplicitOverride": true
     },
     "include": [
-        "vite.config.ts"
+        "vite.config.ts",
+        "vitest.config.ts",
+        "electron-builder.ts"
     ]
 }

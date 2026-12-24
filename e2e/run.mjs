@@ -1,0 +1,517 @@
+// Runs the built app against local test pages and a stand-in model server.
+// The stand-in has no access to the page. It finds its targets by looking for colors in the screenshots it's sent.
+import assert from "node:assert/strict";
+import {execFileSync} from "node:child_process";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import {_electron as electron} from "playwright-core";
+import electronPath from "electron";
+
+const root = path.join(import.meta.dirname, "..");
+const profile = fs.mkdtempSync(path.join(os.tmpdir(), "nohandsai-e2e-"));
+const shots = process.env.E2E_SCREENSHOTS;
+if (shots) fs.mkdirSync(shots, {recursive: true});
+const results = [];
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ *
+ * @param check
+ * @param message
+ * @param timeout
+ */
+async function until(check, message, timeout = 20_000) {
+    const deadline = Date.now() + timeout;
+    let last;
+    while (Date.now() < deadline) {
+        try {
+            const value = await check();
+            if (value) return value;
+        } catch (error) {
+            last = error;
+        }
+        await wait(60);
+    }
+    throw new Error(`Timed out: ${message}${last ? ` (${last.message})` : ""}`);
+}
+
+// ---- Test pages ----
+const recorder = `<script>
+    window.log = [];
+    for (const type of ["mousemove", "mousedown", "mouseup", "click", "dblclick", "keydown", "keyup", "input", "wheel", "change", "contextmenu"])
+        addEventListener(type, (event) => log.push({type, x: event.clientX, y: event.clientY, key: event.key, data: event.data,
+            trusted: event.isTrusted, buttons: event.buttons, time: performance.now(), target: event.target.id}), true);
+</script>`;
+const page = (title, body) => `<!doctype html><meta name=viewport content="width=device-width"><title>${title}</title>
+    <style>body{margin:0;font:16px sans-serif;background:#fff;height:3000px}</style>${recorder}${body}`;
+const pages = {
+    "/": () => page("Form", `
+        <input id=name style="position:absolute;left:137px;top:161px;width:300px;height:40px;background:rgb(255,0,0);border:0;font-size:20px">
+        <button id=go style="position:absolute;left:611px;top:433px;width:90px;height:44px;background:rgb(0,0,255);border:0"
+            onclick="document.title='Sent: '+document.getElementById('name').value"></button>`),
+    "/select": () => page("Select", `<style>option{background:#fff;color:#fff;height:40px} option:nth-child(3){background:rgb(0,0,255)}</style>
+        <select id=pick style="position:absolute;left:200px;top:100px;width:220px;height:40px;background:rgb(255,0,0);color:rgb(255,0,0);border:0">
+        <option>One<option>Two<option>Three</select>`),
+    "/popup": () => page("Opener", `<a id=link target=_blank href="/child" rel=opener
+        style="position:absolute;left:300px;top:200px;width:120px;height:60px;background:rgb(255,0,0)"></a>`),
+    "/child": () => page("Child", `<button style="position:absolute;left:100px;top:300px;width:90px;height:44px;background:rgb(0,0,255);border:0"
+        onclick="document.title='Child clicked, opener '+(opener?'kept':'lost')"></button>`),
+    "/frame": (port) => page("Frame", `<iframe id=f src="http://127.0.0.1:${port}/inner" style="position:absolute;left:90px;top:120px;width:500px;height:300px;border:0"></iframe>
+        <script>addEventListener("message", (event) => document.title = "Frame: " + event.data)</script>`),
+    "/inner": () => `<!doctype html><body style="margin:0;background:#fff"><input style="position:absolute;left:50px;top:60px;width:200px;height:40px;background:rgb(255,0,0);border:0"
+        oninput="parent.postMessage(this.value, '*')">`,
+    "/file": () => page("File", `<input type=file id=up style="position:absolute;left:0;top:0;opacity:0;width:1px"><label for=up
+        style="position:absolute;left:200px;top:200px;width:120px;height:60px;background:rgb(255,0,0)"></label>`),
+    "/dialog": () => page("Dialog", `<button style="position:absolute;left:200px;top:200px;width:120px;height:60px;background:rgb(255,0,0);border:0"
+        onclick="setTimeout(()=>{alert('hi');document.title='Alert closed'},50)"></button>`),
+    "/scroll": () => page("Scroll", "<div style=\"position:absolute;top:1400px;left:200px;width:100px;height:60px;background:rgb(0,0,255)\" onclick=\"document.title='Found below'\"></div>"),
+    "/spa": () => page("SPA", "<button id=b onclick=\"history.pushState({},'','/spa/two')\">x</button><script>window.loads=(window.loads||0)+1</script>"),
+    "/hostile": () => page("Hostile", `<script>
+        window.found = {ipc: typeof window.nohands, node: typeof window.require, process: typeof window.process};
+        Notification.requestPermission().then((value) => found.notify = value);
+    </script>`)
+};
+const site = http.createServer((request, response) => {
+    const make = pages[new URL(request.url, "http://x").pathname] ?? pages["/spa"];
+    response.setHeader("content-type", "text/html");
+    response.end(make(site.address().port));
+});
+await new Promise((resolve) => site.listen(0, resolve));
+const port = site.address().port;
+const origin = `http://localhost:${port}`;
+
+// ---- Stand-in model ----
+let plan = [];
+const requests = [];
+const seen = [];
+
+/**
+ *
+ * @param messages
+ * @param color
+ */
+function findColor(messages, color) {
+    const images = messages.flatMap((message) => (Array.isArray(message.content) ? message.content : [])).filter((part) => part.type === "image_url");
+    const data = images.at(-1).image_url.url.split(",")[1];
+    const file = path.join(profile, "seen.jpg");
+    fs.writeFileSync(file, Buffer.from(data, "base64"));
+    if (shots) fs.copyFileSync(file, path.join(shots, `model-sees-${seen.length}.jpg`));
+    const [width, height] = execFileSync("identify", ["-format", "%w %h", file]).toString()
+        .split(" ")
+        .map(Number);
+    const pixels = execFileSync("convert", [file, "-depth", "8", "rgb:-"], {maxBuffer: 1e8});
+    let [count, sumX, sumY] = [0, 0, 0];
+    for (let index = 0; index < pixels.length; index += 3) {
+        if (color.every((value, channel) => Math.abs(pixels[index + channel] - value) < 40)) {
+            count++;
+            sumX += (index / 3) % width;
+            sumY += Math.floor(index / 3 / width);
+        }
+    }
+    assert(count > 50, `color ${color} isn't in the screenshot`);
+    const position = {x: sumX / count, y: sumY / count};
+    seen.push({width, height, ...position});
+    return {...position, width, height, share: count / (width * height)};
+}
+const red = [255, 0, 0];
+const blue = [0, 0, 255];
+const model = http.createServer(async (request, response) => {
+    response.setHeader("content-type", "application/json");
+    if (request.url === "/v1/models") return response.end(JSON.stringify({data: [{id: "test-vl"}, {id: "other"}]}));
+
+    let body = "";
+    for await (const chunk of request) body += chunk;
+    const parsed = JSON.parse(body);
+    requests.push(parsed);
+    try {
+        const step = plan.shift();
+        const action = typeof step === "function" ? step(parsed.messages) : step ?? "Done.";
+        const message = typeof action === "string"
+            ? {role: "assistant", content: action}
+            : {role: "assistant", content: "", tool_calls: [{id: `c${requests.length}`, type: "function", function: {name: action[0], arguments: JSON.stringify(action[1] ?? {})}}]};
+        response.end(JSON.stringify({choices: [{message}]}));
+    } catch (error) {
+        response.statusCode = 400;
+        response.end(JSON.stringify({error: {message: `stand-in: ${error.message}`}}));
+    }
+});
+await new Promise((resolve) => model.listen(0, "127.0.0.1", resolve));
+
+// ---- App ----
+// Kept from the start, because the handle is gone once the app has quit
+const environment = {...process.env};
+for (const name of Object.keys(environment)) if (/proxy/i.test(name)) delete environment[name];
+const app = await electron.launch({
+    executablePath: electronPath,
+    args: [root, `--user-data-dir=${profile}`, ...(process.env.E2E_SCALE ? [`--force-device-scale-factor=${process.env.E2E_SCALE}`] : []), ...(process.getuid?.() === 0 ? ["--no-sandbox"] : [])],
+    env: environment
+});
+const appProcess = app.process();
+const appLog = [];
+appProcess.stderr.on("data", (data) => appLog.push(String(data)));
+appProcess.stdout.on("data", (data) => appLog.push(String(data)));
+const view = (name) => until(() => app.context().pages()
+    .find((item) => item.url().endsWith(`/dist/${name}.html`)), `${name} view`);
+const toolbar = await view("index");
+const sidebar = await view("sidebar");
+const uiErrors = [];
+for (const ui of [toolbar, sidebar]) ui.setDefaultTimeout(8000);
+for (const ui of [toolbar, sidebar]) ui.on("console", (message) => message.type() === "error" && uiErrors.push(message.text()));
+
+const browser = () => toolbar.evaluate(() => window.nohands.call("getState", []));
+const agent = () => sidebar.evaluate(() => window.nohands.call("getState", []));
+const active = async () => {
+    const state = await browser();
+    return state.tabs.find((tab) => tab.id === state.activeTabId);
+};
+/**
+ * Runs code in a website's tab, only to check what happened there
+ * @param pathname
+ * @param code
+ */
+const inPage = (pathname, code) => app.evaluate(async ({webContents}, {url, code}) => {
+    const contents = webContents.getAllWebContents().find((item) => item.getURL() === url);
+    if (contents == null) throw new Error(`No tab at ${url}`);
+    return await contents.executeJavaScript(code);
+}, {url: origin + pathname, code});
+const open = async (pathname) => {
+    const address = toolbar.getByLabel("Address");
+    await address.click();
+    await address.fill(origin + pathname);
+    await address.press("Enter");
+    await until(async () => {
+        const tab = await active();
+        return tab.url === origin + pathname && !tab.isLoading;
+    }, `open ${pathname}`);
+};
+const ask = async (text, steps, {finish = true} = {}) => {
+    plan = steps;
+    await sidebar.getByRole("textbox", {name: "Message"}).fill(text);
+    await sidebar.getByRole("textbox", {name: "Message"}).press("Enter");
+    if (finish) {
+        await until(async () => {
+            const state = await agent();
+            return state.status === "idle" && state.items.length > 0 && state.items.at(-1).type !== "user";
+        }, "agent to finish", 60_000);
+        const problem = (await agent()).items.findLast((item) => item.type === "user" || item.type === "error");
+        assert.notEqual(problem.type, "error", problem.text);
+    }
+};
+const capture = async (name) => {
+    if (shots) execFileSync("import", ["-window", "root", path.join(shots, `${name}.png`)]);
+};
+const only = process.env.E2E_ONLY;
+/**
+ *
+ * @param name
+ * @param run
+ */
+async function test(name, run) {
+    if (only && !new RegExp(only).test(name)) return;
+    try {
+        await run();
+        results.push([true, name]);
+        console.log(`ok    ${name}`);
+    } catch (error) {
+        results.push([false, name]);
+        console.log(`FAIL  ${name}\n      ${error.stack}`);
+        console.log("      requests", requests.length, "items", JSON.stringify((await agent().catch(() => null))?.items?.slice(-4)));
+        await capture(`fail-${results.length}`).catch(() => undefined);
+        await sidebar.evaluate(() => window.nohands.call("stop", [])).catch(() => undefined);
+        await wait(300);
+    }
+}
+
+await test("opens addresses typed in the address bar", async () => {
+    await capture("start");
+    await open("/");
+    assert.equal((await active()).title, "Form");
+});
+
+await test("connects to a model on this computer", async () => {
+    await sidebar.getByRole("button", {name: "On this computer"}).click();
+    await sidebar.getByRole("textbox", {name: "Address"}).fill("127.0.0.1:1");
+    await sidebar.getByRole("button", {name: "Connect", exact: true}).click();
+    await sidebar.getByRole("alert").waitFor();
+    assert.match(await sidebar.getByRole("alert").textContent(), /Couldn't reach/);
+    await capture("settings");
+    await sidebar.getByRole("textbox", {name: "Address"}).fill(`127.0.0.1:${model.address().port}`);
+    await sidebar.getByRole("button", {name: "Connect", exact: true}).click();
+    await sidebar.getByRole("textbox", {name: "Message"}).waitFor();
+    assert.equal((await agent()).settings.providers.local.model, "test-vl");
+});
+
+await test("finds things by sight, moves the mouse there and types one character at a time", async () => {
+    const text = "Hi there, Zoë! 5% off 👍🏽";
+    await ask("Fill in the form", [
+        ["screenshot"],
+        (messages) => ["click", findColor(messages, red)],
+        ["type_text", {text}],
+        (messages) => ["click", findColor(messages, blue)],
+        "The form is **sent**."
+    ]);
+    assert.equal((await active()).title, `Sent: ${text}`);
+
+    const log = await inPage("/", "log");
+    assert(log.every((event) => event.trusted), "events look synthetic to the page");
+    const press = log.findIndex((event) => event.type === "mousedown");
+    const moves = log.slice(0, press).filter((event) => event.type === "mousemove");
+    assert(moves.length >= 8, `only ${moves.length} mouse moves before the click`);
+    const jumps = moves.slice(1).map((move, index) => Math.hypot(move.x - moves[index].x, move.y - moves[index].y));
+    const distance = Math.hypot(moves.at(-1).x - moves[0].x, moves.at(-1).y - moves[0].y);
+    assert(Math.max(...jumps) < distance * 0.4, "the mouse jumped");
+    assert(Math.abs(log[press].x - 287) <= 3 && Math.abs(log[press].y - 181) <= 3, `clicked at ${log[press].x},${log[press].y}`);
+    const inputs = log.filter((event) => event.type === "input");
+    assert.equal(inputs.length, [...new Intl.Segmenter().segment(text)].length);
+    const gaps = inputs.slice(1).map((event, index) => event.time - inputs[index].time);
+    assert(Math.min(...gaps) > 20 && new Set(gaps.map(Math.round)).size > 5, "typing is too regular");
+    console.log(`      ${moves.length} mouse moves, ${inputs.length} characters, ${Math.round(gaps.reduce((a, b) => a + b) / gaps.length)} ms apart, screenshot ${seen[0].width}x${seen[0].height}`);
+
+    const sent = JSON.stringify(requests);
+    assert(!/<input|<button|id=name/.test(sent), "page code was sent to the model");
+});
+
+await test("zooms in on the right place, and clicks correctly on an enlarged page", async () => {
+    await open("/");
+    const setZoom = (level) => app.evaluate(({webContents}, {url, level}) => {
+        webContents.getAllWebContents().find((item) => item.getURL() === url)
+            .setZoomLevel(level);
+    }, {url: `${origin}/`, level});
+    await setZoom(1);
+    await wait(300);
+    let field;
+    await ask("Look closely", [
+        ["screenshot"],
+        (messages) => {
+            field = findColor(messages, red);
+            return ["zoom", {left: field.x - 40, top: field.y - 10, right: field.x + 40, bottom: field.y + 10}];
+        },
+        (messages) => {
+            const close = findColor(messages, red);
+            assert(close.width > 1200 && Math.abs(close.x - close.width / 2) < 8 && close.share > 0.95, JSON.stringify(close));
+            return ["click", field];
+        },
+        ["type_text", {text: "zoomed"}],
+        "Done."
+    ]);
+    const press = (await inPage("/", "log")).find((event) => event.type === "mousedown");
+    await setZoom(0);
+    assert.equal(await inPage("/", "document.getElementById('name').value"), "zoomed", `clicked at ${JSON.stringify(press)}, field seen at ${JSON.stringify(field)}`);
+});
+
+await test("shows the pointer and progress while working", async () => {
+    await ask("Wait a little", [["screenshot"], ["move_mouse", {x: 300, y: 300}], ["wait", {seconds: 2}], "Waited."], {finish: false});
+    await until(async () => (await agent()).items.some((item) => item.text === "Wait"), "wait step");
+    await wait(500);
+    assert((await active()).agentActive);
+    await capture("working");
+    await until(async () => (await agent()).status === "idle", "finish");
+    assert(!(await active()).agentActive);
+});
+
+await test("sees and uses dropdown menus", async () => {
+    await open("/select");
+    await ask("Pick three", [
+        ["screenshot"],
+        (messages) => ["click", findColor(messages, red)],
+        (messages) => ["click", findColor(messages, blue)],
+        "Picked."
+    ]);
+    assert.equal(await inPage("/select", "document.getElementById('pick').value"), "Three");
+});
+
+await test("follows a link that opens a new tab, which keeps its opener", async () => {
+    await open("/popup");
+    await ask("Follow it", [
+        ["screenshot"],
+        (messages) => ["click", findColor(messages, red)],
+        (messages) => ["click", findColor(messages, blue)],
+        "Followed."
+    ]);
+    assert.equal((await active()).title, "Child clicked, opener kept");
+    await toolbar.getByLabel(/^Close Child/).click();
+    await until(async () => (await browser()).tabs.length === 1, "tab to close");
+});
+
+await test("types into a frame from another site", async () => {
+    await open("/frame");
+    await wait(400);
+    await ask("Type in the frame", [
+        ["screenshot"], (messages) => ["click", findColor(messages, red)], ["type_text", {text: "inside"}], "Typed."
+    ]);
+    assert.equal((await active()).title, "Frame: inside");
+});
+
+await test("selects text with a shortcut and replaces it", async () => {
+    await open("/");
+    await ask("Replace", [
+        ["screenshot"], (messages) => ["click", findColor(messages, red)], ["type_text", {text: "old"}],
+        ["press_key", {keys: "cmd+a"}], ["type_text", {text: "new", press_enter: true}], "Replaced."
+    ]);
+    assert.equal(await inPage("/", "document.getElementById('name').value"), "new");
+});
+
+await test("scrolls to find something further down", async () => {
+    await open("/scroll");
+    await ask("Find it", [
+        ["screenshot"], ["scroll", {x: 400, y: 300, direction: "down", amount: 1.5}],
+        (messages) => ["click", findColor(messages, blue)], "Found."
+    ]);
+    assert.equal((await active()).title, "Found below");
+    assert((await inPage("/scroll", "log")).filter((event) => event.type === "wheel").length > 5);
+});
+
+await test("reports file pickers instead of getting stuck", async () => {
+    await open("/file");
+    await ask("Upload", [["screenshot"], (messages) => ["click", findColor(messages, red)], "OK."]);
+    assert.match(JSON.stringify(requests.at(-1).messages), /file picker/);
+});
+
+await test("asks the user, and waits for approval", async () => {
+    await open("/");
+    await ask("Buy it", [["request_approval", {action: "Buy a lamp for $20"}], ["ask_user", {question: "Which color?"}], "Bought."], {finish: false});
+    await sidebar.getByText("Buy a lamp for $20").waitFor();
+    await capture("approval");
+    assert.equal((await agent()).status, "waiting");
+    await sidebar.getByRole("button", {name: "Don't allow"}).click();
+    await sidebar.getByPlaceholder(/Answer/).fill("Green");
+    await sidebar.getByRole("button", {name: "Reply"}).click();
+    await until(async () => (await agent()).status === "idle", "finish");
+    const text = JSON.stringify(requests.at(-1).messages);
+    assert.match(text, /didn't allow it/);
+    assert.match(text, /replied: Green/);
+});
+
+await test("can be made to ask before every action", async () => {
+    await sidebar.evaluate(() => window.nohands.call("setApproval", ["every"]));
+    await ask("Click", [["screenshot"], (messages) => ["click", findColor(messages, blue)], "OK."], {finish: false});
+    await sidebar.getByRole("button", {name: "Don't allow"}).click();
+    await until(async () => (await agent()).status === "idle", "finish");
+    assert(!(await inPage("/", "log")).some((event) => event.type === "mousedown"));
+    await sidebar.evaluate(() => window.nohands.call("setApproval", ["risky"]));
+});
+
+await test("stops halfway and can go on afterwards", async () => {
+    await ask("Type a lot", [["screenshot"], (messages) => ["click", findColor(messages, red)], ["type_text", {text: "a".repeat(300)}], "No."], {finish: false});
+    await until(async () => (await inPage("/", "document.getElementById('name').value")).length > 5, "typing");
+    await sidebar.getByRole("button", {name: "Stop"}).click();
+    await until(async () => (await agent()).status === "idle", "stop", 3000);
+    const {length} = await inPage("/", "document.getElementById('name').value");
+    await wait(500);
+    assert.equal((await inPage("/", "document.getElementById('name').value")).length, length);
+    assert(length < 300);
+    await ask("Go on", ["Going on."]);
+    const {messages} = requests.at(-1);
+    const calls = messages.flatMap((message) => message.tool_calls ?? []).map((call) => call.id);
+    const answered = messages.filter((message) => message.role === "tool").map((message) => message.tool_call_id);
+    assert.deepEqual(answered, calls);
+});
+
+await test("keeps working in its tab while the user looks at another", async () => {
+    await open("/");
+    await ask("Fill in slowly", [
+        ["screenshot"], ["wait", {seconds: 2}], (messages) => ["click", findColor(messages, red)], ["type_text", {text: "background"}], "Done."
+    ], {finish: false});
+    await until(async () => (await agent()).items.some((item) => item.text === "Wait"), "wait step");
+    await toolbar.getByLabel("New tab").click();
+    await open("/scroll");
+    await until(async () => (await agent()).status === "idle", "finish", 30_000);
+    assert.equal((await active()).title, "Scroll");
+    assert.equal(await inPage("/", "document.getElementById('name').value"), "background");
+    assert.equal((await inPage("/scroll", "log")).filter((event) => event.type === "mousedown").length, 0);
+});
+
+await test("switches and closes tabs without reloading them", async () => {
+    await open("/spa");
+    await inPage("/spa", "window.mark = 1; document.getElementById('b').click()");
+    await until(async () => (await active()).url === `${origin}/spa/two`, "address to follow the page");
+    assert((await active()).canGoBack);
+    await toolbar.getByLabel("New tab").click();
+    await open("/");
+    await toolbar.getByRole("tab", {name: "SPA"}).click();
+    assert.equal(await inPage("/spa/two", "window.mark"), 1);
+    const count = () => app.evaluate(({webContents}) => webContents.getAllWebContents().length);
+    const before = await count();
+    await toolbar.getByLabel("Close SPA").click();
+    await until(async () => await count() === before - 1, "closed page to be destroyed");
+});
+
+await test("goes back and forward", async () => {
+    await open("/");
+    await open("/scroll");
+    assert(!(await active()).canGoForward);
+    await toolbar.getByLabel("Back", {exact: true}).click();
+    await until(async () => (await active()).title === "Form", "back");
+    await toolbar.getByLabel("Forward").click();
+    await until(async () => (await active()).title === "Scroll", "forward");
+});
+
+await test("adds, opens and removes bookmarks", async () => {
+    await toolbar.getByLabel("Bookmark this page").click();
+    await toolbar.getByRole("button", {name: "Scroll", exact: true}).waitFor();
+    assert.equal(JSON.parse(fs.readFileSync(path.join(profile, "bookmarks.json"), "utf8"))[0].url, `${origin}/scroll`);
+    await capture("bookmarks");
+    await open("/");
+    await toolbar.getByRole("button", {name: "Scroll", exact: true}).click();
+    await until(async () => (await active()).title === "Scroll", "bookmark");
+    await toolbar.getByLabel("Remove bookmark", {exact: true}).click();
+    await until(async () => (await browser()).bookmarks.length === 0, "removal");
+});
+
+await test("explains pages that don't load", async () => {
+    const address = toolbar.getByLabel("Address");
+    await address.fill("http://localhost:1/");
+    await address.press("Enter");
+    await until(async () => (await active()).title === "Page didn't load", "error page");
+    await wait(300);
+    const text = await app.evaluate(async ({webContents}) => {
+        const found = webContents.getAllWebContents().find((item) => item.getURL() === "http://localhost:1/");
+        return await found?.executeJavaScript("document.body.innerText");
+    });
+    assert.match(text ?? "", /This page didn't load/);
+    await capture("error-page");
+});
+
+await test("doesn't hang on a page dialog", async () => {
+    await open("/dialog");
+    await ask("Click", [["screenshot"], (messages) => ["click", findColor(messages, red)], "The page has a dialog open."], {finish: false});
+    await until(async () => (await agent()).status === "idle", "finish", 40_000);
+    await capture("dialog");
+});
+
+await test("gives websites no access to the app", async () => {
+    await open("/hostile");
+    const found = await until(async () => {
+        const value = await inPage("/hostile", "found");
+        return value;
+    }, "page");
+    assert.deepEqual([found.ipc, found.node, found.process], ["undefined", "undefined", "undefined"]);
+    await assert.rejects(sidebar.evaluate(() => window.nohands.call("navigate", ["https://example.com"])), /Not allowed/);
+    await assert.rejects(toolbar.evaluate(() => window.nohands.call("constructor", [])), /Not allowed/);
+    await sidebar.evaluate(() => {
+        location.href = "https://example.com/";
+    });
+    await wait(300);
+    assert.match(sidebar.url(), /sidebar\.html$/);
+    const tabs = (await browser()).tabs.length;
+    await inPage("/hostile", "window.open('file:///etc/passwd'); window.open('smb://x/y'); void 0");
+    await wait(300);
+    assert.equal((await browser()).tabs.length, tabs);
+    const address = toolbar.getByLabel("Address");
+    await address.fill("file:///etc/passwd");
+    await address.press("Enter");
+    await until(async () => (await active()).url.startsWith("https://www.google.com/search"), "search instead of a file");
+});
+
+if (uiErrors.length > 0) console.log("UI console errors:", uiErrors);
+if (process.env.E2E_LOG) console.log(appLog.join(""));
+await Promise.race([app.close(), wait(3000)]);
+appProcess.kill("SIGKILL");
+site.close();
+model.close();
+fs.rmSync(profile, {recursive: true, force: true});
+const failed = results.filter(([ok]) => !ok).length;
+console.log(`${results.length - failed} of ${results.length} passed`);
+process.exit(failed === 0 ? 0 : 1);

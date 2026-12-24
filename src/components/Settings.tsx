@@ -1,0 +1,120 @@
+import {type FormEvent, useState} from "react";
+import classNames from "classnames";
+import {type ProviderId, providerIds, type ProviderInfo, type SettingsInfo, type SidebarApi} from "../../shared/types.ts";
+import type {createApi} from "../lib/ui.ts";
+
+type Api = ReturnType<typeof createApi<SidebarApi>>;
+
+const descriptions: Record<ProviderId, {name: string, hint: string, needsUrl: boolean, key: "required" | "optional" | "none"}> = {
+    anthropic: {name: "Anthropic", hint: "Use an API key from the Claude Console.", needsUrl: false, key: "required"},
+    openai: {name: "OpenAI", hint: "Use an API key from the OpenAI platform.", needsUrl: false, key: "required"},
+    local: {
+        name: "On this computer", needsUrl: true, key: "none",
+        hint: "Ollama, LM Studio or llama.cpp's server. Pick a model that can see images."
+    },
+    remote: {
+        name: "Your own server", needsUrl: true, key: "optional",
+        hint: "Any server with an OpenAI-style API, such as vLLM, Ollama or OpenRouter."
+    }
+};
+
+export function Settings({settings, api, onConnected}: {settings: SettingsInfo, api: Api, onConnected: () => void}) {
+    const [openId, setOpenId] = useState<ProviderId | null>(settings.activeProvider ?? "anthropic");
+
+    return <div className="settings">
+        <h2>Model</h2>
+        {providerIds.map((id) => {
+            const provider = settings.providers[id];
+            const isActive = settings.activeProvider === id;
+
+            return <section key={id} className={classNames("provider", openId === id && "open")}>
+                <button className="providerHeader" aria-expanded={openId === id} onClick={() => setOpenId(openId === id ? null : id)}>
+                    <span>{descriptions[id].name}</span>
+                    {provider.connected && <small className={classNames(isActive && "active")}>{isActive ? "In use" : "Connected"}</small>}
+                </button>
+                {openId === id && <ProviderForm id={id} provider={provider} isActive={isActive} api={api} onConnected={onConnected} />}
+            </section>;
+        })}
+
+        <h2>When to ask me</h2>
+        <label className="choice">
+            <input type="radio" name="approval" checked={settings.approval === "risky"} onChange={() => void api.setApproval("risky")} />
+            <span>
+                Before risky steps
+                <small>Such as paying, sending or deleting. The model decides what counts, so keep an eye on it.</small>
+            </span>
+        </label>
+        <label className="choice">
+            <input type="radio" name="approval" checked={settings.approval === "every"} onChange={() => void api.setApproval("every")} />
+            <span>Before every action<small>Each click, key press and new address waits for you.</small></span>
+        </label>
+    </div>;
+}
+
+function ProviderForm({id, provider, isActive, api, onConnected}: {
+    id: ProviderId, provider: ProviderInfo, isActive: boolean, api: Api, onConnected: () => void
+}) {
+    const {hint, needsUrl, key} = descriptions[id];
+    const [apiKey, setApiKey] = useState("");
+    const [baseUrl, setBaseUrl] = useState(provider.baseUrl);
+    const [isConnecting, setIsConnecting] = useState(false);
+    const [error, setError] = useState<string | null>(null);
+
+    const connect = async (event: FormEvent) => {
+        event.preventDefault();
+        setIsConnecting(true);
+        setError(null);
+
+        try {
+            const result = await api.connect(id, {apiKey, baseUrl});
+            if (result.ok) {
+                setApiKey("");
+                onConnected();
+            } else
+                setError(result.error);
+        } catch {
+            setError("Something went wrong. Try again.");
+        } finally {
+            setIsConnecting(false);
+        }
+    };
+
+    return <form className="providerForm" onSubmit={connect}>
+        <p>{hint}</p>
+        {needsUrl && <label>
+            Address
+            <input
+                value={baseUrl}
+                onChange={(event) => setBaseUrl(event.target.value)}
+                spellCheck={false}
+                placeholder="https://models.example.com/v1"
+            />
+        </label>}
+        {key !== "none" && <label>
+            {key === "optional" ? "API key (if it needs one)" : "API key"}
+            <input
+                type="password"
+                value={apiKey}
+                autoComplete="off"
+                onChange={(event) => setApiKey(event.target.value)}
+                placeholder={provider.hasKey ? "Saved. Enter a new one to replace it" : ""}
+            />
+        </label>}
+        {provider.connected && <label>
+            Positions the model gives
+            <select value={provider.coordinates} onChange={(event) => void api.setCoordinates(id, event.target.value === "grid1000" ? "grid1000" : "pixels")}>
+                <option value="pixels">Pixels (most models)</option>
+                <option value="grid1000">0 to 1000 grid (Qwen3-VL and similar)</option>
+            </select>
+        </label>}
+        {error != null && <p className="formError" role="alert">{error}</p>}
+        {provider.hasKey && !provider.keyIsSaved && <p className="formNote">
+            This computer has no secure storage, so the key is forgotten when you quit.
+        </p>}
+        <div className="formButtons">
+            <button className="primary" disabled={isConnecting}>{isConnecting ? "Connecting…" : provider.connected ? "Reconnect" : "Connect"}</button>
+            {provider.connected && !isActive && <button type="button" className="secondary" onClick={() => void api.selectProvider(id)}>Use this</button>}
+            {provider.connected && <button type="button" className="secondary" onClick={() => void api.disconnect(id)}>Disconnect</button>}
+        </div>
+    </form>;
+}

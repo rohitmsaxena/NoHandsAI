@@ -9,7 +9,7 @@ import pluginReactHooks from "eslint-plugin-react-hooks";
 
 
 export default tseslint.config({
-    ignores: ["dist/", "dist-electron/", "release/", "models/"]
+    ignores: ["dist/", "dist-electron/", "release/"]
 }, {
     files: ["**/**.{,c,m}{js,ts}{,x}"],
     extends: [
@@ -52,6 +52,8 @@ export default tseslint.config({
             ]
         }],
         "@stylistic/indent-binary-ops": ["off"],
+        // Conflicts with object-curly-spacing below
+        "@stylistic/list-style": ["off"],
         "@stylistic/eqeqeq": ["off"],
         "@stylistic/no-undef": "off",
         "@stylistic/quotes": ["warn", "double", {avoidEscape: true}],
@@ -88,7 +90,7 @@ export default tseslint.config({
         "no-duplicate-imports": ["error", {
             includeExports: true
         }],
-        camelcase: ["warn"],
+        camelcase: ["warn", {properties: "never"}],
         "@stylistic/jsx-quotes": ["warn"],
         yoda: ["error", "never", {
             exceptRange: true
@@ -196,5 +198,15 @@ export default tseslint.config({
             "allowConstantExport": true
         }],
         "react-hooks/exhaustive-deps": ["off"]
+    }
+}, {
+    files: ["e2e/**"],
+    rules: {
+        "jsdoc/require-jsdoc": ["off"],
+        "jsdoc/require-param": ["off"],
+        "jsdoc/require-param-type": ["off"],
+        "jsdoc/require-param-description": ["off"],
+        "jsdoc/require-returns": ["off"],
+        "@stylistic/max-len": ["off"]
     }
 });

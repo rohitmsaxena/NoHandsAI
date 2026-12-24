@@ -1,11 +1,11 @@
+import {execFileSync} from "node:child_process";
 import path from "node:path";
-import {$} from "zx";
 import type {Configuration} from "electron-builder";
 
-const appId = "node-llama-cpp.electron.example";
-const productName = "node-llama-cpp Electron example";
-const executableName = "node-llama-cpp-electron-example";
-const appxIdentityName = "node.llama.cpp.electron.example";
+const appId = "com.nohandsai.browser";
+const productName = "NoHandsAI";
+const executableName = "nohandsai";
+const appxIdentityName = "NoHandsAI.Browser";
 
 /**
  * @see - https://www.electron.build/configuration/configuration
@@ -18,7 +18,7 @@ export default {
     directories: {
         output: "release"
     },
-    icon: "./public/app-icon.png",
+    icon: "./build/icon.png",
 
     // remove this once you set up your own code signing for macOS
     async afterPack(context) {
@@ -28,25 +28,32 @@ export default {
 
             // this is needed for the app to not appear as "damaged" on Apple Silicon Macs
             // https://github.com/electron-userland/electron-builder/issues/5850#issuecomment-1821648559
-            await $`codesign --force --deep --sign - ${appPath}`;
+            execFileSync("codesign", ["--force", "--deep", "--sign", "-", appPath], {stdio: "inherit"});
         }
     },
     files: [
         "dist",
         "dist-electron",
-        "!node_modules/node-llama-cpp/bins/**/*",
-        "node_modules/node-llama-cpp/bins/${os}-${arch}*/**/*",
-        "!node_modules/node-llama-cpp/llama/localBuilds/**/*",
-        "node_modules/node-llama-cpp/llama/localBuilds/${os}-${arch}*/**/*",
-        "!node_modules/@node-llama-cpp/*/bins/**/*",
-        "node_modules/@node-llama-cpp/${os}-${arch}*/bins/**/*"
+        // Everything the app uses is already bundled into those two folders
+        "!node_modules"
     ],
-    asarUnpack: [
-        "node_modules/node-llama-cpp/bins",
-        "node_modules/node-llama-cpp/llama/localBuilds",
-        "node_modules/@node-llama-cpp/*"
-    ],
+    // Closes ways of running other code through the app's own binary
+    electronFuses: {
+        runAsNode: false,
+        enableNodeOptionsEnvironmentVariable: false,
+        enableNodeCliInspectArguments: false,
+        enableCookieEncryption: true,
+        onlyLoadAppFromAsar: true,
+        resetAdHocDarwinSignature: true
+    },
     mac: {
+        category: "public.app-category.productivity",
+        extendInfo: {
+            NSCameraUsageDescription: "Websites you allow can use the camera.",
+            NSMicrophoneUsageDescription: "Websites you allow can use the microphone.",
+            NSLocationUsageDescription: "Websites you allow can use your location.",
+            NSLocalNetworkUsageDescription: "Connects to model servers and websites on your network."
+        },
         target: [{
             target: "dmg",
             arch: [

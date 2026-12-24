@@ -1,8 +1,8 @@
 {
     "compilerOptions": {
-        "target": "es2022",
-        "lib": ["es2022", "DOM", "DOM.Iterable"],
-        "module": "es2022",
+        "target": "es2024",
+        "lib": ["es2024", "DOM", "DOM.Iterable"],
+        "module": "esnext",
         "skipLibCheck": true,
 
         "esModuleInterop": true,
@@ -19,6 +19,7 @@
         "isolatedModules": true,
         "noEmit": true,
         "jsx": "react-jsx",
+        "types": ["node", "vite/client"],
 
         "strict": true,
         "strictNullChecks": true,
@@ -29,7 +30,8 @@
     },
     "include": [
         "./src",
-        "./electron"
-    ],
-    "references": [{ "path": "./tsconfig.node.json" }]
+        "./shared",
+        "./electron",
+        "./test"
+    ]
 }

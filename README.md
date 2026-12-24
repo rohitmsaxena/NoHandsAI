@@ -1,49 +1,75 @@
-# Browser with AI Sidebar using Electron, React, and `node-llama-cpp`
+# NoHandsAI
 
-This application demonstrates a web browser with a built-in AI sidebar powered by local LLM inference using `node-llama-cpp`. The browser supports multiple tabs and features a collapsible AI assistant sidebar.
+A desktop browser with an AI agent in the sidebar. The agent looks at screenshots of the page, moves a mouse and types on a keyboard, as a person would. It doesn't read the page's code.
 
-## Features
+## Start
 
-### Browser Features
-- Multi-tab browsing interface
-- Tab management (create, close, switch between tabs)
-- Navigation controls (back, forward, reload)
-- URL input with proper validation
-- Automatic tab title updates from page titles
+You need Node.js 22.12 or later.
 
-### AI Sidebar Features
-- Collapsible sidebar design
-- Local LLM inference with `node-llama-cpp`
-- Support for loading GGUF model files
-- Real-time chat with AI assistant
-- Message history with proper scrolling
-- Loading states and error handling
-
-## Technology Stack
-- Electron for cross-platform desktop application
-- React (TypeScript) for UI components
-- node-llama-cpp for local LLM inference
-- Vite for fast development and bundling
-- ES Modules throughout the codebase
-
-## Get started
-Install node modules and download the model files used by `node-llama-cpp`:
 ```bash
 npm install
-```
-
-Start the project:
-```bash
 npm start
 ```
 
-## Usage
-1. The browser will start with a default tab open
-2. Use the navigation buttons to browse the web
-3. Click the "+" button to open new tabs
-4. Click the AI icon in the navigation bar to toggle the sidebar
-5. In the sidebar, click "Load Model" to select a GGUF model file
-6. Once the model is loaded, you can chat with the AI assistant
+## Connect a model
 
-## Credits
-This project was built upon a template generated using `npm create node-llama-cpp@latest` ([learn more](https://node-llama-cpp.withcat.ai/guide/)).
+Open the sidebar's settings and pick one:
+
+| Option | What you need |
+| --- | --- |
+| Anthropic | An API key from the Claude Console |
+| OpenAI | An API key from the OpenAI platform |
+| On this computer | Ollama, LM Studio or llama.cpp's server, with a model that can see images |
+| Your own server | The address of any server with an OpenAI-style API, and a key if it needs one |
+
+For Ollama, run `ollama pull qwen3-vl`, then connect to `http://localhost:11434`. Qwen3-VL gives positions on a grid from 0 to 1000, so change "Positions the model gives" in settings after connecting. If clicks land in the wrong place with another model, try the same setting.
+
+Small models that can't call tools are asked to write their actions as text instead, which is less reliable.
+
+## Browser
+
+Tabs, address bar with search, back, forward, reload, bookmarks and zoom.
+
+| Action | Shortcut (Ctrl on Windows and Linux) |
+| --- | --- |
+| New tab, close tab | Cmd+T, Cmd+W |
+| Address bar | Cmd+L |
+| Bookmark | Cmd+D |
+| Next or previous tab | Ctrl+Tab, Ctrl+Shift+Tab |
+| Show or hide the agent | Cmd+Shift+A |
+
+## How the agent works
+
+1. It takes a picture of the tab (`electron/agent/page.ts`) and sends it to the model.
+2. The model picks an action, such as a click at a position (`electron/agent/tools.ts`).
+3. The mouse moves there along a curve, or the text is typed one character at a time with uneven pauses (`electron/agent/human.ts`).
+4. It takes a new picture and repeats, up to 80 steps.
+
+The mouse is the agent's own pointer, drawn over the page. Your real pointer stays free, and you can use other tabs while it works.
+
+While the agent is in a tab, dropdown menus open inside the page. They're normally drawn by the system, which screenshots of the page don't include.
+
+## Safety
+
+- Websites can contain text that tries to give the agent orders. It's told to ignore that and to ask before risky steps, but models make mistakes. Watch it on accounts that matter, or turn on "Before every action".
+- Screenshots go to the model you connect. Only a model on your own computer or server keeps them there.
+- The agent is told not to type passwords, codes or card numbers. It asks you to do that in the page.
+- API keys are encrypted with the system keychain and never reach the sidebar or any website.
+- Each website is asked about before it can use the camera, microphone, location, notifications or clipboard.
+
+## Develop
+
+```bash
+npm test          # unit tests
+npm run test:e2e  # runs the real app against test pages and a stand-in model (needs ImageMagick; use xvfb-run without a display)
+npm run lint
+npm run build     # installers, in release/
+```
+
+| Folder | Contents |
+| --- | --- |
+| `electron/browser` | Tabs, addresses, bookmarks, permissions |
+| `electron/agent` | The agent, its mouse and keyboard, and the model providers |
+| `electron/window.ts` | The window, its layout, and what each view may do |
+| `src` | The toolbar and sidebar (React) |
+| `shared` | Types used by both sides |
