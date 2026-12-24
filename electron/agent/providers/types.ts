@@ -17,13 +17,15 @@ export type ToolResult = {
 
 /** The conversation in a form that no provider owns, so the user can switch models halfway */
 export type Turn =
-    | {role: "user", text: string}
+    | {role: "user", text: string, images?: Screenshot[]}
     | {
         role: "assistant",
         text: string,
         calls: ToolCall[],
         /** The provider's own version of this turn, which keeps its reasoning. Only replayed to the same model */
-        raw?: {source: string, content: unknown}
+        raw?: {source: string, content: unknown},
+        /** The reply hit its length limit, so the end is missing */
+        isCut?: boolean
     }
     | {role: "tool", results: ToolResult[]};
 

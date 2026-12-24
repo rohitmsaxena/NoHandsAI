@@ -2,6 +2,7 @@
 // The stand-in has no access to the page. It finds its targets by looking for colors in the screenshots it's sent.
 import assert from "node:assert/strict";
 import {execFileSync} from "node:child_process";
+import {createHash} from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -139,10 +140,67 @@ const model = http.createServer(async (request, response) => {
 });
 await new Promise((resolve) => model.listen(0, "127.0.0.1", resolve));
 
+// ---- A second model server, standing in for a hosted model. The app treats names ending in "cloud" as hosted ----
+const hostedRequests = [];
+const hosted = http.createServer(async (request, response) => {
+    response.setHeader("content-type", "application/json");
+    if (request.url === "/v1/models") return response.end(JSON.stringify({data: [{id: "big:cloud"}]}));
+    let body = "";
+    for await (const chunk of request) body += chunk;
+    hostedRequests.push(body);
+    response.end(JSON.stringify({choices: [{message: {content: "[NAME_1] wants a refund."}}]}));
+});
+await new Promise((resolve) => hosted.listen(0, "127.0.0.1", resolve));
+
+// ---- Stand-in for Hugging Face, which keeps its files on another server ----
+// Set E2E_LLAMA_SERVER and E2E_GGUF to use the real llama.cpp. Otherwise a small script takes its place
+const bin = path.join(profile, "bin");
+fs.mkdirSync(bin);
+if (process.env.E2E_LLAMA_SERVER) fs.symlinkSync(process.env.E2E_LLAMA_SERVER, path.join(bin, "hidden"));
+else fs.writeFileSync(path.join(bin, "hidden"), `#!${process.execPath}
+    const args = process.argv;
+    const port = args[args.indexOf("--port") + 1];
+    require("node:http").createServer((request, response) => {
+        if (request.url === "/health") return response.end("{}");
+        if (request.headers.authorization !== "Bearer " + process.env.LLAMA_API_KEY) { response.statusCode = 401; return response.end("{}"); }
+        response.end(JSON.stringify({choices: [{message: {content: "local answer"}}]}));
+    }).listen(port, "127.0.0.1");`, {mode: 0o755});
+const modelFile = process.env.E2E_GGUF ? fs.readFileSync(process.env.E2E_GGUF) : Buffer.alloc(3_000_000, 7);
+const storageHeaders = [];
+const storage = http.createServer((request, response) => {
+    storageHeaders.push(request.headers);
+    const start = Number(request.headers.range?.match(/bytes=(\d+)-/)?.[1] ?? 0);
+    response.statusCode = start > 0 ? 206 : 200;
+    response.setHeader("content-length", modelFile.length - start);
+    // The first attempt breaks off halfway
+    if (storageHeaders.length === 1) response.write(modelFile.subarray(0, 1_000_000), () => setTimeout(() => response.destroy(), 200));
+    else response.end(modelFile.subarray(start));
+});
+await new Promise((resolve) => storage.listen(0, resolve));
+const hub = http.createServer((request, response) => {
+    const url = new URL(request.url, "http://x");
+    if (url.pathname === "/api/whoami-v2") response.end("{}");
+    else if (url.pathname === "/api/models")
+        response.end(JSON.stringify([{id: "tests/Tiny-GGUF", downloads: 3172499, likes: 249, tags: ["gguf"]}, {id: "tests/Tiny-VL-GGUF", downloads: 985876, likes: 94, tags: ["gguf", "image-text-to-text"]}]
+            .filter((item) => item.id.toLowerCase().includes(url.searchParams.get("search").toLowerCase()))));
+    else if (url.pathname.startsWith("/api/models/"))
+        response.end(JSON.stringify([{type: "file", path: "Tiny-Q4_K_M.gguf", size: modelFile.length, lfs: {oid: createHash("sha256").update(modelFile)
+            .digest("hex"), size: modelFile.length}},
+        {type: "file", path: "Tiny-F16.gguf", size: 9e12, lfs: {oid: "0".repeat(64), size: 9e12}}]));
+    else {
+        response.statusCode = 302;
+        response.setHeader("location", `http://127.0.0.1:${storage.address().port}/blob`);
+        response.end();
+    }
+});
+await new Promise((resolve) => hub.listen(0, resolve));
+
 // ---- App ----
 // Kept from the start, because the handle is gone once the app has quit
 const environment = {...process.env};
 for (const name of Object.keys(environment)) if (/proxy/i.test(name)) delete environment[name];
+environment.NOHANDS_HUB_URL = `http://localhost:${hub.address().port}`;
+environment.PATH = `${bin}${path.delimiter}${environment.PATH}`;
 const app = await electron.launch({
     executablePath: electronPath,
     args: [root, `--user-data-dir=${profile}`, ...(process.env.E2E_SCALE ? [`--force-device-scale-factor=${process.env.E2E_SCALE}`] : []), ...(process.getuid?.() === 0 ? ["--no-sandbox"] : [])],
@@ -481,6 +539,120 @@ await test("doesn't hang on a page dialog", async () => {
     await capture("dialog");
 });
 
+const goTo = (name) => sidebar.getByRole("navigation").getByRole("button", {name})
+    .click();
+
+await test("finds and downloads a model from Hugging Face, even when the connection drops", async () => {
+    await goTo("Models");
+    await sidebar.getByText("One thing to install first").waitFor();
+    await sidebar.getByRole("searchbox").fill("tiny");
+    await sidebar.getByRole("button", {name: /Tiny-GGUF/}).click();
+    await sidebar.getByText(/Tiny-F16/).waitFor();
+    await capture("models");
+    await sidebar.evaluate(() => window.nohands.call("setHubToken", ["hf_secret"]));
+    await sidebar.getByRole("button", {name: "Download Tiny-Q4_K_M"}).click();
+    await sidebar.getByText(/connection dropped/).waitFor({timeout: 15_000});
+    await capture("download-failed");
+    await sidebar.getByRole("button", {name: "Try again"}).click();
+    await until(async () => (await agent()).library.installed.length === 1, "download", 30_000);
+    assert(storageHeaders.at(-1).range, "it started over");
+    assert(storageHeaders.every((headers) => headers.authorization == null), "the token was sent to the storage server");
+    fs.renameSync(path.join(bin, "hidden"), path.join(bin, "llama-server"));
+    await sidebar.getByRole("button", {name: "Check again"}).click();
+    await until(async () => (await agent()).settings.providers.downloaded.connected, "engine");
+    await capture("models-ready");
+});
+
+await test("runs a workflow that keeps personal details on this computer", async () => {
+    const {port} = hosted.address();
+    const connected = await sidebar.evaluate((baseUrl) => window.nohands.call("connect", ["remote", {baseUrl}]), `http://127.0.0.1:${port}`);
+    assert(connected.ok, connected.error);
+    await sidebar.evaluate(() => window.nohands.call("selectProvider", ["local"]));
+
+    await goTo("Workflows");
+    await capture("workflows");
+    await sidebar.getByRole("button", {name: /Remove personal details first/}).click();
+    await sidebar.getByText("Stays on this computer").waitFor();
+    await sidebar.getByText("Sent to your own server: Result of Remove personal details").waitFor();
+    await sidebar.getByRole("textbox", {name: "Your text"}).fill("Zoë Quill (zoe@quill.example, 303-555-0142) wants a refund.");
+    await capture("workflow-editor");
+    // The local model misses the email and phone number on purpose
+    plan = ["[NAME_1] (zoe@quill.example, 303-555-0142) wants a refund. Regards, Quill"];
+    await sidebar.getByRole("button", {name: "Run"}).click();
+    const result = sidebar.getByRole("textbox", {name: "Result to check"});
+    await result.waitFor();
+    assert.equal(await result.inputValue(), "[NAME_1] ([EMAIL_1], [PHONE_1]) wants a refund. Regards, Quill");
+    assert.equal(hostedRequests.length, 0);
+    await capture("workflow-review");
+    await result.fill("[NAME_1] ([EMAIL_1], [PHONE_1]) wants a refund.");
+    await sidebar.getByRole("button", {name: "Continue"}).click();
+    await sidebar.getByText("Finished").waitFor();
+    await capture("workflow-done");
+    assert.equal(hostedRequests.length, 1);
+    assert(!/Zoë|Quill|quill\.example|555-0142/.test(hostedRequests[0]), "personal details left the computer");
+    await sidebar.getByRole("button", {name: "Close"}).click();
+    await sidebar.getByRole("button", {name: "All workflows"}).click();
+    assert.equal(JSON.parse(fs.readFileSync(path.join(profile, "workflows.json"), "utf8"))[0].steps.length, 2);
+});
+
+await test("reads the page with one model and uses the browser with another", async () => {
+    await open("/");
+    await goTo("Workflows");
+    await sidebar.getByRole("button", {name: /Read the page, then act/}).click();
+    await sidebar.getByRole("textbox", {name: "Your text"}).fill("Fill in the name");
+    let place;
+    const start = requests.length;
+    plan = [
+        (messages) => {
+            place = findColor(messages, red);
+            return "The name field is red.";
+        },
+        ["screenshot"],
+        () => ["click", place],
+        ["type_text", {text: "chained"}],
+        "The name is filled in."
+    ];
+    await sidebar.getByRole("button", {name: "Run"}).click();
+    await sidebar.getByText("Finished").waitFor({timeout: 30_000});
+    await sidebar.getByText("The name is filled in.").waitFor();
+    assert.equal(await inPage("/", "document.getElementById('name').value"), "chained");
+    assert.match(JSON.stringify(requests[start + 1].messages), /The name field is red/);
+    assert.equal(requests[start].tools, undefined);
+    await sidebar.getByRole("button", {name: "Close"}).click();
+    await sidebar.getByRole("button", {name: "All workflows"}).click();
+});
+
+await test("runs steps side by side, with a downloaded model in one of them", async () => {
+    const [model] = (await agent()).library.installed;
+    const step = (id, provider, model, inputs) => ({id, name: id, kind: "read", provider, model, instructions: `Do ${id}`, inputs, review: false, mask: false});
+    const workflow = {id: "mixed", name: "Mixed", steps: [step("facts", "downloaded", model.id, ["request"]), step("risks", "local", "test-vl", ["request"]), step("both", "remote", "big:cloud", ["facts", "risks"])]};
+    plan = ["Risks found"];
+    hostedRequests.length = 0;
+    assert(await sidebar.evaluate((json) => window.nohands.call("saveWorkflow", [json]), JSON.stringify(workflow)));
+    const result = await sidebar.evaluate(() => window.nohands.call("runWorkflow", ["mixed", "Hello"]));
+    assert(result.ok, result.error);
+    const run = await until(async () => {
+        const {workflows} = await agent();
+        return workflows.run.status === "running" ? null : workflows.run;
+    }, "workflow", 90_000);
+    assert.equal(run.status, "done", JSON.stringify(run.steps));
+    assert(run.steps[0].text.length > 0);
+    console.log(`      downloaded model said: ${JSON.stringify(run.steps[0].text.slice(0, 60))}`);
+    assert.match(hostedRequests[0], /Result of “facts”.*Risks found/);
+    assert.equal((await agent()).library.loadedModel, model.id);
+    await sidebar.getByRole("button", {name: "Close"}).click();
+});
+
+await test("deletes a downloaded model and unloads it", async () => {
+    await goTo("Models");
+    await capture("models-loaded");
+    const [model] = (await agent()).library.installed;
+    await sidebar.evaluate((id) => window.nohands.call("removeModel", [id]), model.id);
+    const {library, settings} = await agent();
+    assert.deepEqual([library.installed.length, library.loadedModel, settings.providers.downloaded.connected], [0, null, false]);
+    await goTo("Agent");
+});
+
 await test("gives websites no access to the app", async () => {
     await open("/hostile");
     const found = await until(async () => {
@@ -509,6 +681,9 @@ if (uiErrors.length > 0) console.log("UI console errors:", uiErrors);
 if (process.env.E2E_LOG) console.log(appLog.join(""));
 await Promise.race([app.close(), wait(3000)]);
 appProcess.kill("SIGKILL");
+hosted.close();
+hub.close();
+storage.close();
 site.close();
 model.close();
 fs.rmSync(profile, {recursive: true, force: true});

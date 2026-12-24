@@ -2,10 +2,9 @@ import {sleep, type Point} from "./human.ts";
 import {AgentPage, type Screenshot} from "./page.ts";
 import {systemPrompt} from "./prompt.ts";
 import {actingTools, ToolArguments, tools} from "./tools.ts";
-import type {AgentSettings} from "./settings.ts";
-import type {ToolCall, ToolResult, Turn} from "./providers/types.ts";
+import type {ModelClient, ToolCall, ToolResult, Turn} from "./providers/types.ts";
 import type {Tab} from "../browser/tabs.ts";
-import type {AgentUiState, ChatItem, PendingRequest} from "../../shared/types.ts";
+import type {AgentState, ApprovalMode, ChatItem, CoordinateMode, PendingRequest} from "../../shared/types.ts";
 
 /** What the agent needs from the browser window */
 export type AgentBrowser = {
@@ -23,6 +22,13 @@ export type AgentBrowser = {
     pressCursor(): void
 };
 
+/** Which model the agent uses, and when it asks. Read at each step, so changes apply right away */
+export type AgentModel = {
+    createClient(): ModelClient | null,
+    readonly coordinates: CoordinateMode,
+    readonly approval: ApprovalMode
+};
+
 type Outcome = {text: string, image?: Screenshot, look?: boolean};
 
 const maxSteps = 80;
@@ -32,7 +38,7 @@ const screenshotsToKeep = 3;
 class StoppedError extends Error {}
 
 export class AgentRunner {
-    private readonly settings: AgentSettings;
+    private readonly settings: AgentModel;
     private readonly browser: AgentBrowser;
     private readonly onChange: () => void;
     private items: ChatItem[] = [];
@@ -48,26 +54,30 @@ export class AgentRunner {
     /** Size of the latest full screenshot, which the model's positions refer to */
     private view: {width: number, height: number} | null = null;
 
-    public constructor(settings: AgentSettings, browser: AgentBrowser, onChange: () => void) {
+    public constructor(settings: AgentModel, browser: AgentBrowser, onChange: () => void) {
         this.settings = settings;
         this.browser = browser;
         this.onChange = onChange;
     }
 
-    public describe(): AgentUiState {
+    public describe(): AgentState {
         const pending = this.pending;
         return {
             status: pending != null ? "waiting" : this.abort != null ? "running" : "idle",
             items: this.items,
-            pending: pending == null ? null : {id: pending.id, kind: pending.kind, text: pending.text, canAllowRest: pending.canAllowRest},
-            settings: this.settings.describe()
+            pending: pending == null ? null : {id: pending.id, kind: pending.kind, text: pending.text, canAllowRest: pending.canAllowRest}
         };
     }
 
-    public async send(text: string) {
+    public get isBusy() {
+        return this.abort != null;
+    }
+
+    /** Works on a request until it's done. Returns the final answer, or null when it stopped before that */
+    public async send(text: string): Promise<string | null> {
         const message = text.trim();
         if (message === "" || this.abort != null)
-            return;
+            return null;
 
         const abort = new AbortController();
         this.abort = abort;
@@ -76,12 +86,14 @@ export class AgentRunner {
         this.turns.push({role: "user", text: `${message}\n\n${this.describeTabs()}`});
 
         try {
-            await this.run(abort.signal);
+            return await this.run(abort.signal);
         } catch (error) {
             if (!abort.signal.aborted) {
                 console.error("The agent stopped on an error", (error as Error).message);
                 this.add({type: "error", text: (error as Error).message});
             }
+
+            return null;
         } finally {
             await this.leavePage();
             this.abort = null;
@@ -123,7 +135,7 @@ export class AgentRunner {
         }
     }
 
-    private async run(signal: AbortSignal) {
+    private async run(signal: AbortSignal): Promise<string | null> {
         const turns = this.turns;
 
         for (let step = 0; step < maxSteps; step++) {
@@ -144,7 +156,7 @@ export class AgentRunner {
                 if (reply.text === "")
                     this.add({type: "error", text: "The model sent an empty reply. Try again, or pick another model."});
 
-                return;
+                return reply.text || null;
             }
 
             const results: ToolResult[] = [];
@@ -160,6 +172,7 @@ export class AgentRunner {
         }
 
         this.add({type: "assistant", text: `I've paused after ${maxSteps} steps. Send "continue" if you want me to keep going.`});
+        return null;
     }
 
     private async runCall(call: ToolCall, isLast: boolean, signal: AbortSignal): Promise<ToolResult> {

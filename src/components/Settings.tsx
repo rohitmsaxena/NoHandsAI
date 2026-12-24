@@ -1,16 +1,17 @@
 import {type FormEvent, useState} from "react";
 import classNames from "classnames";
-import {type ProviderId, providerIds, type ProviderInfo, type SettingsInfo, type SidebarApi} from "../../shared/types.ts";
-import type {createApi} from "../lib/ui.ts";
+import {type CoordinateMode, type ProviderId, providerIds, type ProviderInfo, type SettingsInfo, type SidebarApi} from "../../shared/types.ts";
+import type {Remote} from "../lib/ui.ts";
 
-type Api = ReturnType<typeof createApi<SidebarApi>>;
+type Api = Remote<SidebarApi>;
 
 const descriptions: Record<ProviderId, {name: string, hint: string, needsUrl: boolean, key: "required" | "optional" | "none"}> = {
     anthropic: {name: "Anthropic", hint: "Use an API key from the Claude Console.", needsUrl: false, key: "required"},
     openai: {name: "OpenAI", hint: "Use an API key from the OpenAI platform.", needsUrl: false, key: "required"},
+    downloaded: {name: "Downloaded models", hint: "Get models under Models. They run inside the app.", needsUrl: false, key: "none"},
     local: {
         name: "On this computer", needsUrl: true, key: "none",
-        hint: "Ollama, LM Studio or llama.cpp's server. Pick a model that can see images."
+        hint: "Models from Ollama, LM Studio or llama.cpp's server. The agent needs one that can see images."
     },
     remote: {
         name: "Your own server", needsUrl: true, key: "optional",
@@ -102,9 +103,10 @@ function ProviderForm({id, provider, isActive, api, onConnected}: {
         </label>}
         {provider.connected && <label>
             Positions the model gives
-            <select value={provider.coordinates} onChange={(event) => void api.setCoordinates(id, event.target.value === "grid1000" ? "grid1000" : "pixels")}>
-                <option value="pixels">Pixels (most models)</option>
-                <option value="grid1000">0 to 1000 grid (Qwen3-VL and similar)</option>
+            <select value={provider.coordinates} onChange={(event) => void api.setCoordinates(id, event.target.value as CoordinateMode)}>
+                <option value="auto">Automatic</option>
+                <option value="pixels">Pixels</option>
+                <option value="grid1000">0 to 1000 grid</option>
             </select>
         </label>}
         {error != null && <p className="formError" role="alert">{error}</p>}
@@ -112,9 +114,11 @@ function ProviderForm({id, provider, isActive, api, onConnected}: {
             This computer has no secure storage, so the key is forgotten when you quit.
         </p>}
         <div className="formButtons">
-            <button className="primary" disabled={isConnecting}>{isConnecting ? "Connecting…" : provider.connected ? "Reconnect" : "Connect"}</button>
+            {id !== "downloaded" && <button className="primary" disabled={isConnecting}>
+                {isConnecting ? "Connecting…" : provider.connected ? "Reconnect" : "Connect"}
+            </button>}
             {provider.connected && !isActive && <button type="button" className="secondary" onClick={() => void api.selectProvider(id)}>Use this</button>}
-            {provider.connected && <button type="button" className="secondary" onClick={() => void api.disconnect(id)}>Disconnect</button>}
+            {provider.connected && id !== "downloaded" && <button type="button" className="secondary" onClick={() => void api.disconnect(id)}>Disconnect</button>}
         </div>
     </form>;
 }

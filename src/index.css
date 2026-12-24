@@ -15,6 +15,7 @@
     --on-accent: light-dark(#ffffff, #0d2825);
     --danger: light-dark(#b3261e, #f2958e);
     --danger-soft: light-dark(#fbe9e7, #46292a);
+    --notice: light-dark(#8a4b08, #e6b36a);
     font-family: "Inter Variable", system-ui, sans-serif;
     color: var(--text);
 }

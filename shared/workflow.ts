@@ -1,0 +1,93 @@
+import type {ProviderId, SettingsInfo} from "./types.ts";
+
+/** What a step can be given: the user's text and files, a picture of the open page, or the result of an earlier step */
+export const requestInput = "request";
+export const pageInput = "page";
+
+export type WorkflowStep = {
+    id: string,
+    name: string,
+    /** "read" sends its inputs to the model once and keeps the answer. "browse" lets the model use the browser */
+    kind: "read" | "browse",
+    provider: ProviderId | null,
+    model: string,
+    instructions: string,
+    /** Everything this step sees. Nothing else is ever sent to its model */
+    inputs: string[],
+    /** Pause so the user can check and edit the result before later steps get it */
+    review: boolean,
+    /** Also mask emails, phone numbers, card numbers and similar in the result, without relying on the model */
+    mask: boolean
+};
+
+export type Workflow = {
+    id: string,
+    name: string,
+    steps: WorkflowStep[]
+};
+
+export const maxSteps = 20;
+const maxInstructions = 20_000;
+
+/** Checks a workflow from the UI or from disk. Returns null when it isn't one */
+export function parseWorkflow(value: any, providers: readonly string[]): Workflow | null {
+    const isText = (text: unknown, max = 200) => typeof text === "string" && text.length <= max;
+    if (value == null || typeof value !== "object" || !isText(value.id) || !isText(value.name) || !Array.isArray(value.steps) ||
+        value.steps.length === 0 || value.steps.length > maxSteps)
+        return null;
+
+    const earlier = new Set<string>([requestInput, pageInput]);
+    const steps: WorkflowStep[] = [];
+    for (const step of value.steps) {
+        if (step == null || typeof step !== "object" || !isText(step.id) || step.id === "" || earlier.has(step.id) || !isText(step.name) ||
+            !isText(step.model, 500) || !isText(step.instructions, maxInstructions) || !["read", "browse"].includes(step.kind) ||
+            !Array.isArray(step.inputs))
+            return null;
+
+        steps.push({
+            id: step.id,
+            name: step.name,
+            kind: step.kind,
+            provider: providers.includes(step.provider) ? step.provider : null,
+            model: step.model,
+            instructions: step.instructions,
+            // A step can only use what comes before it
+            inputs: [...new Set<string>(step.inputs)].filter((input) => earlier.has(input)),
+            review: step.review === true,
+            mask: step.mask === true
+        });
+        earlier.add(step.id);
+    }
+
+    return {id: value.id, name: value.name, steps};
+}
+
+/** What's missing before a workflow can run, or null when it's ready */
+export function findProblem(workflow: Workflow, settings: SettingsInfo) {
+    for (const [index, step] of workflow.steps.entries()) {
+        const name = step.name || `Step ${index + 1}`;
+        if (step.provider == null || !settings.providers[step.provider].models.includes(step.model))
+            return `Pick a model for “${name}”.`;
+        if (step.instructions.trim() === "")
+            return `Write instructions for “${name}”.`;
+        if (step.inputs.length === 0 && step.kind === "read")
+            return `Pick what “${name}” gets.`;
+    }
+
+    return null;
+}
+
+/** Whether using this model sends data to another computer */
+export function leavesComputer(provider: ProviderId, baseUrl: string, model: string) {
+    if (provider === "downloaded")
+        return false;
+    // Ollama also offers hosted models, through the same local address
+    if (/[-:]cloud$/.test(model))
+        return true;
+
+    try {
+        return !["localhost", "127.0.0.1", "[::1]"].includes(new URL(baseUrl).hostname);
+    } catch {
+        return true;
+    }
+}

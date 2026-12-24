@@ -2,6 +2,7 @@ import {randomUUID} from "node:crypto";
 import {requestJson} from "./http.ts";
 import {parseArguments} from "./openai.ts";
 import {type Fetch, type ModelClient, type ModelRequest, ProviderError, type ToolCall, type Turn} from "./types.ts";
+import type {Screenshot} from "../page.ts";
 import type {ToolDefinition} from "../tools.ts";
 
 const headers = (apiKey: string): Record<string, string> => (apiKey === "" ? {} : {authorization: `Bearer ${apiKey}`});
@@ -26,21 +27,21 @@ export function createCompatibleClient(fetch: Fetch, baseUrl: string, apiKey: st
                 model,
                 stream: false,
                 messages: [
-                    {role: "system", content: writesJson ? system + jsonInstructions(tools) : system},
+                    {role: "system", content: writesJson && tools.length > 0 ? system + jsonInstructions(tools) : system},
                     ...turns.flatMap((turn) => toMessages(turn, writesJson))
                 ],
-                ...(writesJson ? {} : {tools: tools.map((tool) => ({type: "function", function: tool}))})
+                ...(writesJson || tools.length === 0 ? {} : {tools: tools.map((tool) => ({type: "function", function: tool}))})
             }
         });
-        return response?.choices?.[0]?.message;
+        return response?.choices?.[0];
     }
 
     return {
         async reply(request) {
-            let message: any;
+            let choice: any;
 
             try {
-                message = await send(request);
+                choice = await send(request);
             } catch (error) {
                 const lacksTools = error instanceof ProviderError && error.status != null && error.status >= 400 &&
                     /tool|function/i.test(error.message) && !writesJson;
@@ -48,8 +49,10 @@ export function createCompatibleClient(fetch: Fetch, baseUrl: string, apiKey: st
                     throw error;
 
                 writesJson = true;
-                message = await send(request);
+                choice = await send(request);
             }
+
+            const message = choice?.message;
 
             const text = (typeof message?.content === "string" ? message.content : "").replace(/<think>[\s\S]*?<\/think>/g, "").trim();
             const calls: ToolCall[] = (Array.isArray(message?.tool_calls) ? message.tool_calls : [])
@@ -63,7 +66,7 @@ export function createCompatibleClient(fetch: Fetch, baseUrl: string, apiKey: st
             if (written != null)
                 return {role: "assistant", text: written.before, calls: [{id: randomUUID(), ...written.call}]};
 
-            return {role: "assistant", text, calls};
+            return {role: "assistant", text, calls, isCut: choice?.finish_reason === "length"};
         }
     };
 }
@@ -125,7 +128,7 @@ function endOfObject(text: string, start: number) {
 
 function toMessages(turn: Turn, writesJson: boolean): unknown[] {
     if (turn.role === "user")
-        return [{role: "user", content: turn.text}];
+        return [{role: "user", content: turn.images?.length ? [{type: "text", text: turn.text}, ...turn.images.map(toImage)] : turn.text}];
 
     if (turn.role === "assistant") {
         if (writesJson)
@@ -148,9 +151,7 @@ function toMessages(turn: Turn, writesJson: boolean): unknown[] {
     }
 
     // This API doesn't take images in tool results, so they follow in a user message
-    const images = turn.results.flatMap((result) => (result.image == null ? [] : [{
-        type: "image_url", "image_url": {url: `data:${result.image.mediaType};base64,${result.image.data}`}
-    }]));
+    const images = turn.results.flatMap((result) => (result.image == null ? [] : [toImage(result.image)]));
 
     if (writesJson)
         return [{
@@ -162,4 +163,8 @@ function toMessages(turn: Turn, writesJson: boolean): unknown[] {
         ...turn.results.map((result) => ({role: "tool", "tool_call_id": result.callId, content: result.text})),
         ...(images.length === 0 ? [] : [{role: "user", content: [{type: "text", text: "The page now:"}, ...images]}])
     ];
+}
+
+function toImage({mediaType, data}: Screenshot) {
+    return {type: "image_url", "image_url": {url: `data:${mediaType};base64,${data}`}};
 }

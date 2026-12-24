@@ -30,6 +30,8 @@
 - Websites load in views without a preload script. Only the toolbar and sidebar get `window.nohands`
 - API keys stay in the main process
 - The agent sees pages only through screenshots. Don't give models page content or structure
+- A workflow step's model may only be sent that step's own inputs. `test/workflows.test.ts` checks this
+- Don't let Electron's `net.fetch` follow redirects on requests with a token. It passes the token on to other servers
 
 ## CI
 - Don't add GitHub Actions or other hosted CI. GitHub only stores the code; build and test locally before pushing.

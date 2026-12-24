@@ -1,5 +1,6 @@
 import {requestJson} from "./http.ts";
 import type {Fetch, ModelClient, Turn} from "./types.ts";
+import type {Screenshot} from "../page.ts";
 
 const headers = (apiKey: string) => ({"x-api-key": apiKey, "anthropic-version": "2026-10-21"});
 
@@ -18,9 +19,11 @@ export function createAnthropicClient(fetch: Fetch, baseUrl: string, apiKey: str
                 signal,
                 body: {
                     model,
-                    max_tokens: 8192,
+                    max_tokens: 16_000,
                     system: [{type: "text", text: system, "cache_control": {type: "ephemeral"}}],
-                    tools: tools.map(({name, description, parameters}) => ({name, description, "input_schema": parameters})),
+                    ...(tools.length === 0 ? {} : {
+                        tools: tools.map(({name, description, parameters}) => ({name, description, "input_schema": parameters}))
+                    }),
                     messages: turns.map((turn) => toMessage(turn, source))
                 }
             });
@@ -34,7 +37,8 @@ export function createAnthropicClient(fetch: Fetch, baseUrl: string, apiKey: str
                 calls: content
                     .filter((block) => block.type === "tool_use")
                     .map((block) => ({id: block.id, name: block.name, arguments: block.input})),
-                raw: content.length > 0 ? {source, content} : undefined
+                raw: content.length > 0 ? {source, content} : undefined,
+                isCut: response?.stop_reason === "max_tokens"
             };
         }
     };
@@ -42,7 +46,7 @@ export function createAnthropicClient(fetch: Fetch, baseUrl: string, apiKey: str
 
 function toMessage(turn: Turn, source: string) {
     if (turn.role === "user")
-        return {role: "user", content: [{type: "text", text: turn.text}]};
+        return {role: "user", content: [...(turn.images ?? []).map(toImage), {type: "text", text: turn.text}]};
 
     if (turn.role === "assistant") {
         if (turn.raw?.source === source)
@@ -65,11 +69,12 @@ function toMessage(turn: Turn, source: string) {
             "is_error": result.isError ?? false,
             content: [
                 {type: "text", text: result.text},
-                ...(result.image == null ? [] : [{
-                    type: "image",
-                    source: {type: "base64", "media_type": result.image.mediaType, data: result.image.data}
-                }])
+                ...(result.image == null ? [] : [toImage(result.image)])
             ]
         }))
     };
+}
+
+function toImage({mediaType, data}: Screenshot) {
+    return {type: "image", source: {type: "base64", "media_type": mediaType, data}};
 }

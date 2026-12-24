@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {beforeEach, expect, it, vi} from "vitest";
-import {AgentSettings, type KeyVault, normalizeBaseUrl} from "../electron/agent/settings.ts";
+import {AgentSettings, type KeyVault, type LocalModels, normalizeBaseUrl} from "../electron/agent/settings.ts";
 import {isSafeArgument} from "../electron/ipcArguments.ts";
 
 const vault: KeyVault = {
@@ -10,12 +10,17 @@ const vault: KeyVault = {
     decrypt: async (text) => Buffer.from(text, "hex").toString()
 };
 const fetch = vi.fn(async (_url: string, _options: RequestInit) => new Response(JSON.stringify({data: [{id: "a"}, {id: "qwen3-vl"}]})));
+let downloaded: string[] = [];
+const localModels: LocalModels = {
+    list: () => downloaded, isReady: () => true, use: (_model, _signal, request) => request("http://127.0.0.1:9", "local-key")
+};
 let file: string;
-const create = (keyVault = vault) => new AgentSettings(file, keyVault, fetch, () => undefined);
+const create = (keyVault = vault) => new AgentSettings(file, keyVault, fetch, localModels, () => undefined);
 
 beforeEach(() => {
     file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "settings-")), "settings.json");
     fetch.mockClear();
+    downloaded = [];
 });
 
 it("saves keys encrypted, and never shows them", async () => {
@@ -65,4 +70,21 @@ it("completes server addresses", () => {
 it("only accepts simple arguments from the UI", () => {
     expect([undefined, "a", 1, true, {apiKey: "x"}].every(isSafeArgument)).toBe(true);
     expect([null, [], {a: {b: 1}}, () => 1, "x".repeat(300_000)].some(isSafeArgument)).toBe(false);
+});
+
+it("offers downloaded models without connecting, and points Qwen3-VL at a grid", async () => {
+    const settings = create();
+    expect(settings.createClient()).toBeNull();
+    downloaded = ["owner/repo/text.gguf", "Qwen/Qwen3-VL-4B-Instruct-GGUF/Qwen3VL-4B-Instruct-Q4_K_M.gguf"];
+    settings.syncDownloaded();
+    expect(settings.describe()).toMatchObject({activeProvider: "downloaded", providers: {downloaded: {connected: true, model: downloaded[1]}}});
+    expect(settings.coordinates).toBe("grid1000");
+    expect(settings.coordinatesFor("anthropic", "claude")).toBe("pixels");
+
+    await settings.createClient()!.reply({system: "", turns: [], tools: [], signal: new AbortController().signal});
+    expect(fetch.mock.calls[0]).toMatchObject(["http://127.0.0.1:9/v1/chat/completions", {headers: {authorization: "Bearer local-key"}}]);
+
+    downloaded = [];
+    settings.syncDownloaded();
+    expect(settings.describe().activeProvider).toBeNull();
 });

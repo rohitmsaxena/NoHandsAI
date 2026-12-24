@@ -11,7 +11,8 @@ declare global {
     }
 }
 
-type Remote<Api> = {
+/** An API as the UI sees it: every call answers later */
+export type Remote<Api> = {
     [Name in keyof Api]: Api[Name] extends (...args: infer Args) => infer Result
         ? (...args: Args) => Promise<Awaited<Result>>
         : never
@@ -38,4 +39,8 @@ export function useUiState<State>(getState: () => Promise<State>) {
     }, []);
 
     return state;
+}
+
+export function formatSize(bytes: number) {
+    return bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / 1e6))} MB`;
 }

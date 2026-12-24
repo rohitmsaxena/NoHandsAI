@@ -14,6 +14,13 @@ export type KeyVault = {
     decrypt(encrypted: string): Promise<string | null>
 };
 
+/** Runs the models downloaded in the app */
+export type LocalModels = {
+    list(): string[],
+    isReady(): boolean,
+    use<Value>(model: string, signal: AbortSignal, request: (url: string, key: string) => Promise<Value>): Promise<Value>
+};
+
 type Provider = {
     apiKey: string,
     encryptedKey: string | null,
@@ -27,6 +34,7 @@ type Provider = {
 const defaultUrls: Record<ProviderId, string> = {
     anthropic: "https://api.anthropic.com/v1",
     openai: "https://api.openai.com/v1",
+    downloaded: "",
     local: "http://localhost:11434/v1",
     remote: ""
 };
@@ -34,6 +42,7 @@ const defaultUrls: Record<ProviderId, string> = {
 const preferredModel: Partial<Record<ProviderId, RegExp>> = {
     anthropic: /sonnet/,
     openai: /^gpt-/,
+    downloaded: /vl|vision|llava|gemma|omni/i,
     local: /vl|vision|llava|gemma|omni/i,
     remote: /vl|vision|llava|gemma|omni/i
 };
@@ -44,18 +53,20 @@ export class AgentSettings {
     private readonly filePath: string;
     private readonly vault: KeyVault;
     private readonly fetch: Fetch;
+    private readonly localModels: LocalModels;
     private readonly onChange: () => void;
     private readonly providers: Record<ProviderId, Provider>;
     private activeProvider: ProviderId | null = null;
     private approvalMode: ApprovalMode = "risky";
 
-    public constructor(filePath: string, vault: KeyVault, fetch: Fetch, onChange: () => void) {
+    public constructor(filePath: string, vault: KeyVault, fetch: Fetch, localModels: LocalModels, onChange: () => void) {
         this.filePath = filePath;
         this.vault = vault;
         this.fetch = fetch;
+        this.localModels = localModels;
         this.onChange = onChange;
         this.providers = Object.fromEntries(providerIds.map((id) => [id, {
-            apiKey: "", encryptedKey: null, baseUrl: defaultUrls[id], model: "", models: [], coordinates: "pixels", connected: false
+            apiKey: "", encryptedKey: null, baseUrl: defaultUrls[id], model: "", models: [], coordinates: "auto", connected: false
         }])) as unknown as Record<ProviderId, Provider>;
     }
 
@@ -64,7 +75,16 @@ export class AgentSettings {
     }
 
     public get coordinates(): CoordinateMode {
-        return this.activeProvider == null ? "pixels" : this.providers[this.activeProvider].coordinates;
+        return this.activeProvider == null ? "pixels" : this.coordinatesFor(this.activeProvider, this.providers[this.activeProvider].model);
+    }
+
+    /** Qwen3-VL and later point on a grid. Most others use pixels */
+    public coordinatesFor(id: ProviderId, model: string): CoordinateMode {
+        const {coordinates} = this.providers[id];
+        if (coordinates !== "auto")
+            return coordinates;
+
+        return /qwen-?([3-9])(\.\d+)?-?vl/i.test(model) ? "grid1000" : "pixels";
     }
 
     /** What the sidebar sees. Keys never leave the main process */
@@ -86,11 +106,19 @@ export class AgentSettings {
         if (saved == null || typeof saved !== "object")
             return;
 
+        this.syncDownloaded();
         for (const id of providerIds) {
             const from = saved.providers?.[id];
             const provider = this.providers[id];
             if (from == null || typeof from !== "object")
                 continue;
+
+            if (id === "downloaded") {
+                if (provider.models.includes(from.model))
+                    provider.model = from.model;
+
+                continue;
+            }
 
             if (typeof from.encryptedKey === "string") {
                 provider.apiKey = await this.vault.decrypt(from.encryptedKey) ?? "";
@@ -102,7 +130,7 @@ export class AgentSettings {
 
             provider.model = typeof from.model === "string" ? from.model : "";
             provider.models = Array.isArray(from.models) ? from.models.filter((model: unknown) => typeof model === "string") : [];
-            provider.coordinates = from.coordinates === "grid1000" ? "grid1000" : "pixels";
+            provider.coordinates = ["pixels", "grid1000"].includes(from.coordinates) ? from.coordinates : "auto";
             provider.connected = from.connected === true && (provider.apiKey !== "" || (from.encryptedKey == null && from.hadKey !== true));
         }
 
@@ -115,6 +143,9 @@ export class AgentSettings {
 
     /** Checks the key and address by listing the models, and saves them only if that works */
     public async connect(id: ProviderId, {apiKey, baseUrl}: ConnectOptions): Promise<ConnectResult> {
+        if (id === "downloaded")
+            return {ok: false, error: "Get models under Models."};
+
         const provider = this.providers[id];
         const isHosted = id === "anthropic" || id === "openai";
 
@@ -158,7 +189,34 @@ export class AgentSettings {
         }
     }
 
+    /** Follows what's downloaded. These models need no connection, so they're ready once llama.cpp is installed */
+    public syncDownloaded() {
+        const provider = this.providers.downloaded;
+        const models = this.localModels.list();
+        const connected = models.length > 0 && this.localModels.isReady();
+        if (connected === provider.connected && models.join("\n") === provider.models.join("\n"))
+            return;
+
+        Object.assign(provider, {
+            models,
+            connected,
+            model: models.includes(provider.model)
+                ? provider.model
+                : models.find((model) => preferredModel.downloaded!.test(model)) ?? models[0] ?? ""
+        } satisfies Partial<Provider>);
+
+        if (connected)
+            this.activeProvider ??= "downloaded";
+        else if (this.activeProvider === "downloaded")
+            this.activeProvider = providerIds.find((other) => this.providers[other].connected) ?? null;
+
+        this.onChange();
+    }
+
     public disconnect(id: ProviderId) {
+        if (id === "downloaded")
+            return;
+
         Object.assign(this.providers[id], {apiKey: "", encryptedKey: null, connected: false, models: [], model: ""} satisfies Partial<Provider>);
         if (this.activeProvider === id)
             this.activeProvider = providerIds.find((other) => this.providers[other].connected) ?? null;
@@ -193,13 +251,25 @@ export class AgentSettings {
     }
 
     public createClient(): ModelClient | null {
-        if (this.activeProvider == null)
+        return this.activeProvider == null ? null : this.createClientFor(this.activeProvider, this.providers[this.activeProvider].model);
+    }
+
+    /** A client for a specific model, or null when it isn't connected */
+    public createClientFor(id: ProviderId, model: string): ModelClient | null {
+        const {apiKey, baseUrl, connected, models} = this.providers[id];
+        if (!connected || !models.includes(model))
             return null;
 
-        const {apiKey, baseUrl, model} = this.providers[this.activeProvider];
+        if (id === "downloaded")
+            return {
+                reply: (request) => this.localModels.use(model, request.signal, (url, key) => (
+                    createCompatibleClient(this.fetch, `${url}/v1`, key, model).reply(request)
+                ))
+            };
+
         const create = {
             anthropic: createAnthropicClient, openai: createOpenAiClient, local: createCompatibleClient, remote: createCompatibleClient
-        }[this.activeProvider];
+        }[id];
         return create(this.fetch, baseUrl, apiKey, model);
     }
 

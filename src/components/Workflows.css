@@ -1,0 +1,47 @@
+.workflows {scrollbar-gutter: stable}
+.workflows h2 {margin: 20px 0 8px; font-size: 13px; font-weight: 600; color: var(--muted)}
+.workflows small {font-size: 12.5px; font-weight: 400; color: var(--muted)}
+.workflowRow {width: 100%; display: grid; gap: 2px; padding: 11px 0; border-bottom: 1px solid var(--line); text-align: left}
+.workflowRow strong, .stepHeader strong {font-weight: 500}
+.workflowRow:hover strong {color: var(--accent)}
+.linkButton {color: var(--accent); text-decoration: underline}
+
+.editorTop {display: flex; align-items: center; gap: 4px; margin: -2px -4px 12px}
+.sidebar .titleInput:not([type=radio], [type=checkbox]) {flex: 1; min-width: 0; height: 32px; padding: 0 8px; border-color: transparent; background: transparent; font-size: 15px; font-weight: 600}
+.sidebar .titleInput:hover, .sidebar .titleInput:focus {border-color: var(--line)}
+.workflows .runTitle {flex: 1; display: flex; justify-content: space-between; align-items: baseline; gap: 10px; margin: 6px 4px 0; font-size: 15px; color: var(--text)}
+
+.steps {margin: 0; padding: 0; list-style: none}
+.steps li + li {margin-top: 10px}
+.stepCard {border: 1px solid var(--line); border-radius: 12px; padding: 4px 14px 10px}
+.stepCard.active {border-color: var(--accent)}
+.stepHeader {width: 100%; display: flex; align-items: center; gap: 8px; padding: 7px 0 3px; text-align: left}
+.stepHeader:disabled {opacity: 1}
+.stepHeader strong {flex: 1; min-width: 0; overflow-wrap: anywhere}
+.stepHeader small {max-width: 50%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis}
+.stepHeader .action:empty {display: none}
+.stepHeader .action .icon, .stepHeader .action .spinner {margin-top: 0}
+.destination {margin: 0; font-size: 12.5px; color: var(--accent)}
+.destination.leaves {color: var(--notice)}
+
+.stepForm {display: grid; gap: 12px; margin-top: 12px}
+.stepForm > label {display: grid; gap: 5px; font-size: 12.5px}
+.stepForm select {width: 100%; height: 34px; padding: 0 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--field); color: var(--text); font: inherit; font-size: 13.5px}
+.stepForm textarea, .review textarea, .runBar textarea {width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--field); color: var(--text); font: inherit; font-size: 13.5px; line-height: 1.45; resize: vertical}
+.stepForm fieldset {margin: 0; padding: 0; border: 0; display: grid; gap: 7px}
+.stepForm legend {margin-bottom: 6px; padding: 0; font-size: 12.5px}
+.check {display: flex; align-items: start; gap: 8px; cursor: pointer; overflow-wrap: anywhere}
+.stepCard .check input[type=checkbox] {height: auto; margin-top: 4px; flex: none}
+.stepButtons {display: flex; justify-content: end; gap: 2px}
+.addStep {display: inline-flex; align-items: center; gap: 6px; margin-top: 12px}
+.addStep .icon {width: 15px; height: 15px}
+
+.runBar {flex: none; display: grid; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--line)}
+.runBar textarea {max-height: 180px}
+.runBar .formError {margin: 0; font-size: 13px}
+
+.stepLog {display: grid; gap: 6px; margin-top: 8px}
+.stepCard .request {margin: 10px 0 4px; max-height: none}
+.stepOutput {margin-top: 8px; padding-top: 10px; border-top: 1px solid var(--line); line-height: 1.5}
+.review {display: grid; gap: 8px; justify-items: start; margin-top: 6px}
+.review p {margin: 0}
