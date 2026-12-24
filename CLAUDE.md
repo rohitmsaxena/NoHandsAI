@@ -30,3 +30,6 @@
 - Websites load in views without a preload script. Only the toolbar and sidebar get `window.nohands`
 - API keys stay in the main process
 - The agent sees pages only through screenshots. Don't give models page content or structure
+
+## CI
+- Don't add GitHub Actions or other hosted CI. GitHub only stores the code; build and test locally before pushing.
