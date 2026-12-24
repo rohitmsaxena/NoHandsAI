@@ -67,9 +67,14 @@ it("completes server addresses", () => {
     expect(() => normalizeBaseUrl("https://user:pass@example.com")).toThrow();
 });
 
+it("has room for the largest workflow", () => {
+    const step = {id: "x".repeat(36), instructions: "\n".repeat(20_000)};
+    expect(isSafeArgument(JSON.stringify({steps: Array.from({length: 20}, () => step)}))).toBe(true);
+});
+
 it("only accepts simple arguments from the UI", () => {
     expect([undefined, "a", 1, true, {apiKey: "x"}].every(isSafeArgument)).toBe(true);
-    expect([null, [], {a: {b: 1}}, () => 1, "x".repeat(300_000)].some(isSafeArgument)).toBe(false);
+    expect([null, [], {a: {b: 1}}, () => 1, "x".repeat(1_100_000)].some(isSafeArgument)).toBe(false);
 });
 
 it("offers downloaded models without connecting, and points Qwen3-VL at a grid", async () => {

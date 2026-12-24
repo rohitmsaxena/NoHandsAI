@@ -119,6 +119,27 @@ it("sends the token to Hugging Face but not to the storage server", async () => 
     expect(fs.readFileSync(path.join(folder, "models.json"), "utf8")).not.toContain("hf_good");
 });
 
+it("finds a model that was renamed, without telling another server the token", async () => {
+    await library.setToken("hf_good");
+    const [original] = hubServer.listeners("request") as [http.RequestListener];
+    hubServer.removeAllListeners("request");
+    hubServer.on("request", (request, response) => {
+        if (request.url!.startsWith("/api/models/old/")) {
+            response.statusCode = 307;
+            response.setHeader("location", request.url!.replace("/old/name/", `/${repo}/`));
+            response.end();
+        } else if (request.url!.startsWith("/api/models/evil/")) {
+            response.statusCode = 307;
+            response.setHeader("location", `http://localhost:${(storage.address() as AddressInfo).port}/x`);
+            response.end();
+        } else
+            original(request, response);
+    });
+    expect(await library.listFiles("old/name")).toMatchObject({ok: true, value: [{name: "tiny-Q4"}]});
+    expect(await library.listFiles("evil/name")).toMatchObject({ok: false});
+    expect(storageRequests).toHaveLength(0);
+});
+
 it("can be cancelled", async () => {
     const download = library.download(id);
     library.cancel(id);

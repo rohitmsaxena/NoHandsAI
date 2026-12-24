@@ -503,7 +503,7 @@ export class BrowserWindow {
         this.agent.stop();
         this.workflowRunner.stop();
         this.library.stopAll();
-        this.engine.stop();
+        this.engine.dispose();
         this.tabs.removeAllListeners();
         this.tabs.closeAll();
         for (const view of [this.toolbar, this.sidebar, this.cursor.view])

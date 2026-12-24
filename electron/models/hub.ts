@@ -116,9 +116,21 @@ export class Hub {
     }
 
     private async getJson(path: string, headers = this.headers()): Promise<any> {
+        const request = (url: string) => (
+            this.fetch(url, {headers, redirect: "error", credentials: "omit", signal: AbortSignal.timeout(20_000)})
+        );
         let response: Response;
         try {
-            response = await this.fetch(this.baseUrl + path, {headers, redirect: "error", credentials: "omit", signal: AbortSignal.timeout(20_000)});
+            response = await request(this.baseUrl + path)
+                .catch(async () => {
+                    // Renamed models point to their new address, which has to be on Hugging Face too
+                    const {location} = await this.probe(this.baseUrl + path, headers);
+                    const next = location == null ? null : new URL(location, this.baseUrl);
+                    if (next?.origin !== new URL(this.baseUrl).origin)
+                        throw new Error("No usable redirect");
+
+                    return await request(next.href);
+                });
         } catch {
             throw new HubError("Couldn't reach Hugging Face. Check your connection.");
         }

@@ -8,7 +8,7 @@ import {sleep} from "../agent/human.ts";
 import type {Fetch} from "../agent/providers/types.ts";
 
 type ModelFiles = {model: string, vision: string | null};
-type Server = {id: string, process: ChildProcess, url: string, key: string, output: string};
+type Server = {id: string, process: ChildProcess, exited: Promise<void>, url: string, key: string, output: string};
 
 const contextSize = 16_384;
 const startTimeout = 5 * 60_000;
@@ -24,6 +24,7 @@ export class LocalEngine {
     private queue: Promise<unknown> = Promise.resolve();
     private idleTimer: NodeJS.Timeout | undefined;
     private executable: string | null;
+    private isDisposed = false;
 
     public constructor(locate: (id: string) => ModelFiles | null, fetch: Fetch, onChange: () => void) {
         this.locate = locate;
@@ -65,7 +66,10 @@ export class LocalEngine {
         clearTimeout(this.idleTimer);
         try {
             if (this.server?.id !== id) {
+                // Waits for the old model's memory to be free before loading the next
+                const exited = this.server?.exited;
                 this.stop();
+                await exited;
                 await this.start(id, signal);
             }
 
@@ -87,6 +91,12 @@ export class LocalEngine {
         }
     }
 
+    /** Stops for good, also when a model is about to start */
+    public dispose() {
+        this.isDisposed = true;
+        this.stop();
+    }
+
     private async start(id: string, signal: AbortSignal) {
         if (this.executable == null)
             throw new Error("Downloaded models need llama.cpp. See how to install it under Models.");
@@ -96,6 +106,10 @@ export class LocalEngine {
             throw new Error("That model isn't downloaded any more.");
 
         const port = await findFreePort();
+        signal.throwIfAborted();
+        if (this.isDisposed)
+            throw new Error("The app is closing.");
+
         // Keeps websites and other programs from using the server
         const key = randomBytes(24).toString("hex");
         const child = spawn(this.executable, [
@@ -103,7 +117,11 @@ export class LocalEngine {
             ...(files.vision == null ? [] : ["--mmproj", files.vision]),
             "--host", "127.0.0.1", "--port", String(port), "--ctx-size", String(contextSize), "--parallel", "1", "--jinja", "--no-webui", "--offline"
         ], {env: {...process.env, "LLAMA_API_KEY": key}, stdio: ["ignore", "ignore", "pipe"]});
-        const server: Server = {id, process: child, url: `http://127.0.0.1:${port}`, key, output: ""};
+        const exited = new Promise<void>((resolve) => {
+            child.once("exit", () => resolve());
+            child.once("error", () => resolve());
+        });
+        const server: Server = {id, process: child, exited, url: `http://127.0.0.1:${port}`, key, output: ""};
         this.server = server;
         this.onChange();
 

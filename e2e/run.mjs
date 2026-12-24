@@ -643,6 +643,24 @@ await test("runs steps side by side, with a downloaded model in one of them", as
     await sidebar.getByRole("button", {name: "Close"}).click();
 });
 
+await test("keeps the last edit when leaving, and doesn't bring back a deleted workflow", async () => {
+    await goTo("Workflows");
+    await sidebar.getByRole("button", {name: /^Mixed/}).click();
+    const name = sidebar.getByRole("textbox", {name: "Workflow name"});
+    await name.fill("Renamed");
+    await goTo("Models");
+    await wait(600);
+    assert((await agent()).workflows.list.some((item) => item.name === "Renamed"), "the edit was lost");
+
+    await goTo("Workflows");
+    await sidebar.getByRole("button", {name: /^Renamed/}).click();
+    sidebar.once("dialog", (dialog) => void dialog.accept());
+    await name.fill("Gone");
+    await sidebar.getByRole("button", {name: "Delete workflow"}).click();
+    await wait(800);
+    assert(!(await agent()).workflows.list.some((item) => item.id === "mixed"), "the workflow came back");
+});
+
 await test("deletes a downloaded model and unloads it", async () => {
     await goTo("Models");
     await capture("models-loaded");
@@ -679,7 +697,31 @@ await test("gives websites no access to the app", async () => {
 
 if (uiErrors.length > 0) console.log("UI console errors:", uiErrors);
 if (process.env.E2E_LOG) console.log(appLog.join(""));
-await Promise.race([app.close(), wait(3000)]);
+await test("quitting stops the model that's loaded", async () => {
+    await sidebar.evaluate(() => window.nohands.call("downloadModel", ["tests/Tiny-GGUF/Tiny-Q4_K_M.gguf"]));
+    const model = await until(async () => (await agent()).library.installed[0], "download", 30_000);
+    const step = {id: "a", name: "a", kind: "read", provider: "downloaded", model: model.id, instructions: "Hi", inputs: ["request"], review: false, mask: false};
+    await sidebar.evaluate((json) => window.nohands.call("saveWorkflow", [json]), JSON.stringify({id: "last", name: "Last", steps: [step]}));
+    await sidebar.evaluate(() => window.nohands.call("runWorkflow", ["last", "Hello"]));
+    await until(async () => (await agent()).workflows.run?.status !== "running", "workflow", 60_000);
+    const isRunning = () => {
+        try {
+            return execFileSync("pgrep", ["-f", path.join(profile, "models")]).toString()
+                .trim() !== "";
+        } catch {
+            return false;
+        }
+    };
+    assert(isRunning(), "the model isn't loaded");
+    await app.evaluate((electronModule) => {
+        setTimeout(() => electronModule.app.quit(), 50);
+    });
+    await until(() => appProcess.exitCode != null || appProcess.signalCode != null, "the app to quit");
+    assert(!isRunning(), "llama.cpp was left running");
+});
+
+await Promise.race([app.close().catch(() => undefined), wait(3000)]);
+
 appProcess.kill("SIGKILL");
 hosted.close();
 hub.close();

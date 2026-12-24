@@ -163,6 +163,11 @@ export class ModelLibrary {
 
         // Versions of the same model share the file that reads images
         const stillUsed = new Set(this.items.flatMap((other) => [...other.files, other.vision]));
+        const repo = id.split("/").slice(0, 2)
+            .join("/");
+        if ([...this.running.keys()].some((other) => other.startsWith(`${repo}/`)))
+            stillUsed.add(item.vision);
+
         for (const file of [...item.files, ...(item.vision == null ? [] : [item.vision])]) {
             if (!stillUsed.has(file))
                 await fs.rm(this.resolve(file), {force: true}).catch((error) => console.error("Could not delete a model file", error));

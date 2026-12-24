@@ -27,7 +27,7 @@ export function Workflows({state, api, onOpenSettings}: {state: SidebarUiState, 
 
     return <div className="workflows">
         {list.map((workflow) => <button key={workflow.id} className="workflowRow" onClick={() => setDraft(workflow)}>
-            <strong>{workflow.name}</strong>
+            <strong>{workflow.name.trim() || "Untitled workflow"}</strong>
             <small>{workflow.steps.map((step, index) => step.name || `Step ${index + 1}`).join(", ")}</small>
         </button>)}
 
@@ -64,11 +64,18 @@ function Editor({workflow: initial, settings, api, onClose}: {workflow: Workflow
         setError(null);
     };
 
-    // Saves shortly after the last change
+    const isDeleted = useRef(false);
+    const save = async () => {
+        if (!isDeleted.current)
+            await api.saveWorkflow(JSON.stringify(latest.current));
+    };
+
+    // Saves shortly after the last change, and right away when the editor closes
     useEffect(() => {
-        const timer = setTimeout(() => void api.saveWorkflow(JSON.stringify(workflow)), 400);
+        const timer = setTimeout(() => void save(), 400);
         return () => clearTimeout(timer);
     }, [workflow]);
+    useEffect(() => () => void save(), []);
 
     const changeStep = (id: string, values: Partial<WorkflowStep>) => (
         change({...workflow, steps: workflow.steps.map((step) => (step.id === id ? {...step, ...values} : step))})
@@ -93,7 +100,7 @@ function Editor({workflow: initial, settings, api, onClose}: {workflow: Workflow
     const problem = findProblem(workflow, settings);
 
     const start = async () => {
-        await api.saveWorkflow(JSON.stringify(latest.current));
+        await save();
         const result = await api.runWorkflow(workflow.id, text);
         if (!result.ok)
             setError(result.error);
@@ -117,7 +124,7 @@ function Editor({workflow: initial, settings, api, onClose}: {workflow: Workflow
                     className="iconButton"
                     title="All workflows"
                     aria-label="All workflows"
-                    onClick={() => void api.saveWorkflow(JSON.stringify(latest.current)).then(onClose)}
+                    onClick={() => void save().then(onClose)}
                 >
                     <Icon name="back" />
                 </button>
@@ -133,8 +140,11 @@ function Editor({workflow: initial, settings, api, onClose}: {workflow: Workflow
                     title="Delete workflow"
                     aria-label="Delete workflow"
                     onClick={() => {
-                        if (window.confirm(`Delete “${workflow.name}”?`))
-                            void api.removeWorkflow(workflow.id).then(onClose);
+                        if (!window.confirm(`Delete “${workflow.name}”?`))
+                            return;
+
+                        isDeleted.current = true;
+                        void api.removeWorkflow(workflow.id).then(onClose);
                     }}
                 >
                     <Icon name="trash" />
