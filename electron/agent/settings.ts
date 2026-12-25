@@ -78,13 +78,13 @@ export class AgentSettings {
         return this.activeProvider == null ? "pixels" : this.coordinatesFor(this.activeProvider, this.providers[this.activeProvider].model);
     }
 
-    /** Qwen3-VL and later point on a grid. Most others use pixels */
+    /** Qwen3-VL and later point on a grid, including Qwen3.5 and up, which see without "VL" in the name. Most others use pixels */
     public coordinatesFor(id: ProviderId, model: string): CoordinateMode {
         const {coordinates} = this.providers[id];
         if (coordinates !== "auto")
             return coordinates;
 
-        return /qwen-?([3-9])(\.\d+)?-?vl/i.test(model) ? "grid1000" : "pixels";
+        return /qwen-?([3-9](\.\d+)?-?vl|3\.[5-9]|[4-9])/i.test(model) ? "grid1000" : "pixels";
     }
 
     /** What the sidebar sees. Keys never leave the main process */

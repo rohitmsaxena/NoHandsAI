@@ -142,8 +142,8 @@ function Files({repo, library, api}: {repo: string, library: LibraryInfo, api: A
         };
     }, [repo]);
 
-    // The largest version that fits is usually the best one to get
-    const suggested = files?.filter((file) => file.fits).at(-1);
+    // The largest version that fits, but not the full-size ones: they're twice as big as Q8 for almost no gain
+    const suggested = files?.filter((file) => file.fits && !/b?f(16|32)/i.test(file.name)).at(-1);
 
     return <div className="files">
         {error != null && <p className="formError" role="alert">{error}</p>}

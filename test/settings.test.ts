@@ -85,6 +85,8 @@ it("offers downloaded models without connecting, and points Qwen3-VL at a grid",
     expect(settings.describe()).toMatchObject({activeProvider: "downloaded", providers: {downloaded: {connected: true, model: downloaded[1]}}});
     expect(settings.coordinates).toBe("grid1000");
     expect(settings.coordinatesFor("anthropic", "claude")).toBe("pixels");
+    expect(["Qwen3.5-4B", "qwen4-35b-a3b", "qwen3-vl:4b"].map((model) => settings.coordinatesFor("local", model))).toEqual(Array(3).fill("grid1000"));
+    expect(["Qwen2.5-VL-7B", "gemma4", "Qwen3-8B"].map((model) => settings.coordinatesFor("local", model))).toEqual(Array(3).fill("pixels"));
 
     await settings.createClient()!.reply({system: "", turns: [], tools: [], signal: new AbortController().signal});
     expect(fetch.mock.calls[0]).toMatchObject(["http://127.0.0.1:9/v1/chat/completions", {headers: {authorization: "Bearer local-key"}}]);

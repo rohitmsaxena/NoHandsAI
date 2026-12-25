@@ -518,6 +518,20 @@ await test("adds, opens and removes bookmarks", async () => {
     await until(async () => (await browser()).bookmarks.length === 0, "removal");
 });
 
+await test("replaces the address when typing, also after the page changed it", async () => {
+    await toolbar.getByLabel("New tab").click();
+    await open("/spa");
+    await toolbar.getByLabel("Address").click();
+    await inPage("/spa", "history.pushState({}, '', '/spa/later'); void 0");
+    await until(async () => (await active()).url.endsWith("/spa/later"), "address to change");
+    await wait(100);
+    await toolbar.keyboard.type(`${origin}/scroll`);
+    await toolbar.keyboard.press("Enter");
+    await until(async () => (await active()).title === "Scroll", "typed address to open");
+    await toolbar.getByLabel("Close Scroll").last()
+        .click();
+});
+
 await test("explains pages that don't load", async () => {
     const address = toolbar.getByLabel("Address");
     await address.fill("http://localhost:1/");

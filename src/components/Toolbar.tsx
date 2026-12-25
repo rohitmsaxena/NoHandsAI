@@ -118,6 +118,12 @@ function AddressBar({tabId, url, focusRequest}: {tabId: string, url: string, foc
     // A page that finishes loading mustn't wipe out what's being typed, but changing tabs should
     const [draft, setDraft] = useState<{tabId: string, text: string} | null>(null);
 
+    // A page that changes its address clears the selection, and typing would then add to the old address
+    useEffect(() => {
+        if (draft == null && document.activeElement === inputRef.current)
+            inputRef.current?.select();
+    }, [shown]);
+
     useEffect(() => {
         if (focusRequest > 0) {
             inputRef.current?.focus();
