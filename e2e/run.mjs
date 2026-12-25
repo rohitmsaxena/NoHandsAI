@@ -337,6 +337,9 @@ await test("connects to a model on this computer", async () => {
     await sidebar.getByRole("button", {name: "Connect", exact: true}).click();
     await sidebar.getByRole("textbox", {name: "Message"}).waitFor();
     assert.equal((await agent()).settings.providers.local.model, "test-vl");
+    // Typing slips are on unless turned off. The tests that count keys need exact typing
+    assert.equal((await agent()).settings.typingMistakes, true);
+    await sidebar.evaluate(() => window.nohands.call("setTypingMistakes", [false]));
 });
 
 await test("finds things by sight, moves the mouse there and types one character at a time", async () => {
@@ -367,6 +370,25 @@ await test("finds things by sight, moves the mouse there and types one character
 
     const sent = JSON.stringify(requests);
     assert(!/<input|<button|id=name/.test(sent), "page code was sent to the model");
+});
+
+await test("types with slips that it notices and corrects, and ends with the exact text", async () => {
+    const text = "Please send the quarterly report to everyone on the planning team before Friday afternoon, thanks.";
+    await open("/");
+    await sidebar.evaluate(() => window.nohands.call("setTypingMistakes", [true]));
+    try {
+        await ask("Write the note", [["screenshot"], (messages) => ["click", findColor(messages, red)], ["type_text", {text}], "Written."]);
+    } finally {
+        await sidebar.evaluate(() => window.nohands.call("setTypingMistakes", [false]));
+    }
+
+    assert.equal(await inPage("/", "document.getElementById('name').value"), text);
+    const keys = (await inPage("/", "log")).filter((event) => event.type === "keydown");
+    const deletes = keys.filter((event) => event.key === "Backspace").length;
+    assert(deletes >= 1, "nothing was mistyped in a hundred characters");
+    // Every slip is a real key press that the page sees, followed by its correction
+    assert.equal(keys.filter((event) => event.key.length === 1).length - deletes, text.length);
+    console.log(`      ${deletes} of ${text.length} characters were mistyped and corrected`);
 });
 
 await test("zooms in on the right place, and clicks correctly on an enlarged page", async () => {

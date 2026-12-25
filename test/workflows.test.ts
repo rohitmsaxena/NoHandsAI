@@ -21,7 +21,8 @@ function create(reply: (provider: ProviderId, request: ModelRequest) => Promise<
             }
         }),
         coordinatesFor: () => "pixels",
-        approval: "risky"
+        approval: "risky",
+        typingMistakes: true
     }, async () => image, () => undefined);
     return {runner, sent};
 }

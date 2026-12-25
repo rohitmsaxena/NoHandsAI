@@ -421,6 +421,7 @@ export class BrowserWindow {
             selectModel: known((provider, model) => this.settings.selectModel(provider, model)),
             setCoordinates: known((provider, mode) => this.settings.setCoordinates(provider, mode === "grid1000" || mode === "pixels" ? mode : "auto")),
             setApproval: (mode) => this.settings.setApproval(mode === "every" ? mode : "risky"),
+            setTypingMistakes: (isOn) => this.settings.setTypingMistakes(isOn === true),
             send: (text) => {
                 const tab = this.tabs.active;
                 if (tab != null && !this.workflowRunner.isBusy && this.chats.busy == null)

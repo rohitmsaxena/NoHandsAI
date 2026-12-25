@@ -1,4 +1,4 @@
-import {type Point, mousePath, scrollTicks, sleep, splitCharacters, typingDelay} from "./human.ts";
+import {type Point, mousePath, scrollTicks, sleep, typingPlan} from "./human.ts";
 import {type Key, keyForCharacter, macEditingCommand, type Modifier, modifierBits, modifierKeys, parseKeys} from "./keys.ts";
 import type {NativeImage, WebContents} from "electron";
 
@@ -192,12 +192,16 @@ export class AgentPage {
         }
     }
 
-    /** Types into whatever has focus, one character at a time */
-    public async type(text: string, signal: AbortSignal) {
-        const characters = splitCharacters(text);
+    /** Types into whatever has focus, one character at a time, correcting the slips a person would make */
+    public async type(text: string, signal: AbortSignal, mistakes = true) {
+        const backspace = parseKeys("Backspace", this.isMac)!;
 
-        for (const [index, character] of characters.entries()) {
-            await sleep(typingDelay(characters[index - 1], characters.length), signal);
+        for (const {key: character, delay} of typingPlan(text, {mistakes})) {
+            await sleep(delay, signal);
+            if (character === "Backspace") {
+                await this.pressKey(backspace.key, [], signal);
+                continue;
+            }
 
             const press = keyForCharacter(character);
             if (press == null)

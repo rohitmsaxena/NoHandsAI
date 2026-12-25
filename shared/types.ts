@@ -102,6 +102,8 @@ export type ProviderInfo = {
 export type SettingsInfo = {
     activeProvider: ProviderId | null,
     approval: ApprovalMode,
+    /** The agent types like a person: now and then it hits a neighboring key, notices, and corrects it */
+    typingMistakes: boolean,
     providers: Record<ProviderId, ProviderInfo>
 };
 
@@ -290,6 +292,7 @@ export type SidebarApi = {
     selectModel(provider: ProviderId, model: string): void,
     setCoordinates(provider: ProviderId, mode: CoordinateMode): void,
     setApproval(mode: ApprovalMode): void,
+    setTypingMistakes(isOn: boolean): void,
     send(text: string): void,
     stop(): void,
     reset(): void,

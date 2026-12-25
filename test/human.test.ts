@@ -1,5 +1,5 @@
 import {expect, it} from "vitest";
-import {mousePath, scrollTicks, sleep, splitCharacters, typingDelay} from "../electron/agent/human.ts";
+import {mousePath, scrollTicks, sleep, splitCharacters, typingDelay, typingPlan} from "../electron/agent/human.ts";
 import {keyForCharacter, macEditingCommand, parseKeys} from "../electron/agent/keys.ts";
 
 it("moves the mouse smoothly and ends exactly on the target", () => {
@@ -74,4 +74,62 @@ it("names editing commands on macOS", () => {
     expect(command("ctrl+a")).toBe("selectAll");
     expect(command("cmd+shift+z")).toBe("redo");
     expect(command("a")).toBeUndefined();
+});
+
+/** What ends up in a field after these keys */
+const typed = (keys: Array<{key: string}>) => keys.reduce((text, {key}) => (key === "Backspace" ? text.slice(0, -1) : text + key), "");
+
+it("makes typing slips and corrects every one of them", () => {
+    const text = "The quick brown fox jumps over the lazy dog, then stops for a moment to look around.";
+    let slips = 0;
+    for (let run = 0; run < 300; run++) {
+        const keys = typingPlan(text);
+        expect(typed(keys)).toBe(text);
+        slips += keys.filter(({key}) => key === "Backspace").length;
+    }
+
+    // About one slip in thirty letters
+    expect(slips / 300).toBeGreaterThan(0.8);
+    expect(slips / 300).toBeLessThan(6);
+});
+
+it("notices a slip after a pause, sometimes a few letters late, and never deletes into the word before", () => {
+    // Slips every time it can, and always carries on for a while
+    const keys = typingPlan("planet earth", {random: () => 0});
+    expect(typed(keys)).toBe("planet earth");
+    const first = keys.findIndex(({key}) => key === "Backspace");
+    expect(keys[first]!.delay).toBeGreaterThanOrEqual(220);
+    // A wrong key is a neighbor of the right one
+    expect("ol").toContain(keys[0]!.key);
+    // Deleting stops at the letter that went wrong
+    let length = 0;
+    for (const {key} of keys) {
+        length += key === "Backspace" ? -1 : 1;
+        expect(length).toBeGreaterThanOrEqual(0);
+    }
+});
+
+it("types short texts, and everything when asked, without slips", () => {
+    for (let run = 0; run < 200; run++) {
+        expect(typingPlan("a1b2c").some(({key}) => key === "Backspace")).toBe(false);
+        expect(typingPlan("the quick brown fox jumps", {mistakes: false}).map(({key}) => key)
+            .join("")).toBe("the quick brown fox jumps");
+    }
+});
+
+it("sometimes reaches past a far target and settles back on it", () => {
+    const [from, to] = [{x: 100, y: 100}, {x: 900, y: 500}];
+    let overshoots = 0;
+    for (let run = 0; run < 300; run++) {
+        const path = mousePath(from, to);
+        const farthest = Math.max(...path.map((point) => Math.hypot(point.x - from.x, point.y - from.y)));
+        if (farthest > Math.hypot(800, 400) + 3)
+            overshoots++;
+
+        expect(path.at(-1)).toMatchObject(to);
+        expect(farthest).toBeLessThan(Math.hypot(800, 400) + 25);
+    }
+
+    expect(overshoots).toBeGreaterThan(40);
+    expect(overshoots).toBeLessThan(180);
 });

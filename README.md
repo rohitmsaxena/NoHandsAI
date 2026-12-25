@@ -83,7 +83,7 @@ A tab that the agent opens is grouped with the tab it came from, so everything a
 
 1. It takes a picture of the tab (`electron/agent/page.ts`) and sends it to the model.
 2. The model picks an action, such as a click at a position (`electron/agent/tools.ts`).
-3. The mouse moves there along a curve, or the text is typed one character at a time with uneven pauses (`electron/agent/human.ts`).
+3. The mouse moves there along a curve, or the text is typed one character at a time with uneven pauses (`electron/agent/human.ts`). On a long reach the mouse sometimes lands a little past its target and settles back. Now and then a neighboring key is hit by mistake, noticed, deleted and typed again, so the page ends up with the exact text. Typing slips can be turned off in settings.
 4. It takes a new picture and repeats, up to 80 steps.
 
 The mouse is the agent's own pointer, drawn over the page. Your real pointer stays free, and you can use other tabs while it works.

@@ -10,7 +10,8 @@ import type {ApprovalMode, CoordinateMode, ProviderId, StepRun, WorkflowRun} fro
 export type StepModels = {
     createClientFor(provider: ProviderId, model: string, options?: ModelOptions): ModelClient | null,
     coordinatesFor(provider: ProviderId, model: string): CoordinateMode,
-    readonly approval: ApprovalMode
+    readonly approval: ApprovalMode,
+    readonly typingMistakes: boolean
 };
 
 class StepError extends Error {}
@@ -206,6 +207,9 @@ ${step.instructions}`,
                 },
                 get approval() {
                     return models.approval;
+                },
+                get typingMistakes() {
+                    return models.typingMistakes;
                 }
             };
             if (this.browser == null)

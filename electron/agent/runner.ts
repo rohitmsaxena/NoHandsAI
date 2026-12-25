@@ -28,7 +28,9 @@ export type AgentBrowser = {
 export type AgentModel = {
     createClient(): ModelClient | null,
     readonly coordinates: CoordinateMode,
-    readonly approval: ApprovalMode
+    readonly approval: ApprovalMode,
+    /** Whether typing includes the slips a person makes and corrects */
+    readonly typingMistakes: boolean
 };
 
 type Outcome = {text: string, image?: Screenshot, look?: boolean};
@@ -267,7 +269,7 @@ export class AgentRunner {
             }
             case "type_text": {
                 const page = await this.enterPage();
-                await page.type(values.string("text"), signal);
+                await page.type(values.string("text"), signal, this.settings.typingMistakes);
                 if (values.boolean("press_enter")) {
                     await sleep(180, signal);
                     await page.press("Enter", signal);

@@ -10,12 +10,26 @@ const between = (random: Random, min: number, max: number) => min + (random() * 
  * Points along a slightly curved path that speeds up and then slows down near the target.
  * Longer distances take longer, but less than proportionally (Fitts's law).
  */
-export function mousePath(from: Point, to: Point, random: Random = Math.random): TimedPoint[] {
+export function mousePath(from: Point, to: Point, random: Random = Math.random, mayOvershoot = true): TimedPoint[] {
     const dx = to.x - from.x;
     const dy = to.y - from.y;
     const distance = Math.hypot(dx, dy);
     if (distance < 1)
         return [{...to, delay: 0}];
+
+    // A long reach often lands a little past the target, and a second, small movement settles on it
+    if (mayOvershoot && distance > 260 && random() < 0.35) {
+        const past = between(random, 5, 16);
+        const aside = between(random, -6, 6);
+        const overshoot = {
+            x: to.x + ((dx / distance) * past) - ((dy / distance) * aside),
+            y: to.y + ((dy / distance) * past) + ((dx / distance) * aside)
+        };
+        const reach = mousePath(from, overshoot, random, false);
+        const settle = mousePath(overshoot, to, random, false);
+        settle[0] = {...settle[0]!, delay: settle[0]!.delay + between(random, 50, 130)};
+        return [...reach, ...settle];
+    }
 
     const duration = Math.min(1100, 90 + (105 * Math.log2((distance / 14) + 1))) * between(random, 0.85, 1.2);
     const steps = Math.max(3, Math.round(duration / 14));
@@ -67,6 +81,64 @@ export function typingDelay(previous: string | undefined, textLength: number, ra
         delay += between(random, 120, 320);
 
     return delay * speed;
+}
+
+/** The keys next to each letter on a QWERTY keyboard, which is where a slipping finger lands */
+const neighbors: Record<string, string> = {
+    q: "wa", w: "qes", e: "wrd", r: "etf", t: "ryg", y: "tuh", u: "yij", i: "uok", o: "ipl", p: "ol",
+    a: "qsz", s: "awdx", d: "sefc", f: "drgv", g: "fthb", h: "gyjn", j: "hukm", k: "jil", l: "kop",
+    z: "asx", x: "zsdc", c: "xdfv", v: "cfgb", b: "vghn", n: "bhjm", m: "njk"
+};
+
+export type Keystroke = {
+    /** A character to type, or the key that deletes the last one */
+    key: string | "Backspace",
+    delay: number
+};
+
+/**
+ * The keys a person would press to type a text: one character at a time, at an uneven pace, with the odd slip onto a
+ * neighboring key. A slip is noticed right away or a few letters later, deleted, and typed again, so the text ends up exact.
+ */
+export function typingPlan(text: string, {mistakes = true, random = Math.random}: {mistakes?: boolean, random?: Random} = {}): Keystroke[] {
+    const characters = splitCharacters(text);
+    const keys: Keystroke[] = [];
+    // People slow down and check what they type in short, exact things like codes, so those get no slips
+    const slipRate = !mistakes || characters.length < 6 ? 0 : 0.035;
+
+    for (let index = 0; index < characters.length; index++) {
+        const character = characters[index]!;
+        const delay = typingDelay(characters[index - 1], characters.length, random);
+        const near = neighbors[character.toLowerCase()];
+
+        if (near == null || random() >= slipRate) {
+            keys.push({key: character, delay});
+            continue;
+        }
+
+        const wrong = near[Math.floor(random() * near.length)]!;
+        // Sometimes a few more letters go by before the slip is noticed. Never past the end of the word
+        const wanted = random() < 0.35 ? 1 + Math.floor(random() * 2) : 0;
+        let carried = 0;
+        while (carried < wanted && /\p{L}/u.test(characters[index + 1 + carried] ?? ""))
+            carried++;
+
+        keys.push({key: character === character.toLowerCase() ? wrong : wrong.toUpperCase(), delay});
+        for (let offset = 1; offset <= carried; offset++)
+            keys.push({key: characters[index + offset]!, delay: typingDelay(characters[index + offset - 1], characters.length, random)});
+
+        // The pause of noticing, then quick deletes, a breath, and the right letters
+        for (let count = 0; count <= carried; count++)
+            keys.push({key: "Backspace", delay: count === 0 ? between(random, 220, 520) : between(random, 70, 130)});
+
+        keys.push({key: character, delay: between(random, 140, 300)});
+        for (let offset = 1; offset <= carried; offset++)
+            keys.push({key: characters[index + offset]!, delay: typingDelay(characters[index + offset - 1], characters.length, random)});
+
+        index += carried;
+    }
+
+    return keys;
 }
 
 /** Splits a scroll into wheel ticks that slow down towards the end */

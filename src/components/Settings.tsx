@@ -59,6 +59,19 @@ export function Settings({settings, api, open, onConnected}: {
             <input type="radio" name="approval" checked={settings.approval === "every"} onChange={() => void api.setApproval("every")} />
             <span>Before every action<small>Each click, key press and new address waits for you.</small></span>
         </label>
+
+        <h2>How it types</h2>
+        <label className="choice">
+            <input
+                type="checkbox"
+                checked={settings.typingMistakes}
+                onChange={(event) => void api.setTypingMistakes(event.target.checked)}
+            />
+            <span>
+                With the slips a person makes
+                <small>Now and then it hits a neighboring key, notices, and corrects it. What ends up in the page is exact either way.</small>
+            </span>
+        </label>
     </div>;
 }
 

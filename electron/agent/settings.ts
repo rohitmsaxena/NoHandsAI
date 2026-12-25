@@ -60,6 +60,7 @@ export class AgentSettings {
     private readonly providers: Record<ProviderId, Provider>;
     private activeProvider: ProviderId | null = null;
     private approvalMode: ApprovalMode = "risky";
+    private mistakes = true;
 
     public constructor(filePath: string, vault: KeyVault, fetch: Fetch, localModels: LocalModels, onChange: () => void) {
         this.filePath = filePath;
@@ -70,6 +71,10 @@ export class AgentSettings {
         this.providers = Object.fromEntries(providerIds.map((id) => [id, {
             apiKey: "", encryptedKey: null, baseUrl: defaultUrls[id], model: "", models: [], efforts: {}, coordinates: "auto", connected: false
         }])) as unknown as Record<ProviderId, Provider>;
+    }
+
+    public get typingMistakes() {
+        return this.mistakes;
     }
 
     public get approval() {
@@ -94,6 +99,7 @@ export class AgentSettings {
         return {
             activeProvider: this.activeProvider,
             approval: this.approvalMode,
+            typingMistakes: this.mistakes,
             providers: Object.fromEntries(providerIds.map((id) => {
                 const {apiKey, encryptedKey, connected, baseUrl, model, models, efforts, coordinates} = this.providers[id];
                 return [id, {
@@ -138,6 +144,7 @@ export class AgentSettings {
         }
 
         this.approvalMode = saved.approval === "every" ? "every" : "risky";
+        this.mistakes = saved.typingMistakes !== false;
         if (providerIds.includes(saved.activeProvider) && this.providers[saved.activeProvider as ProviderId].connected)
             this.activeProvider = saved.activeProvider;
 
@@ -256,6 +263,11 @@ export class AgentSettings {
         this.changed();
     }
 
+    public setTypingMistakes(isOn: boolean) {
+        this.mistakes = isOn;
+        this.changed();
+    }
+
     public setApproval(mode: ApprovalMode) {
         this.approvalMode = mode;
         this.changed();
@@ -296,6 +308,7 @@ export class AgentSettings {
         writeJson(this.filePath, {
             activeProvider: this.activeProvider,
             approval: this.approvalMode,
+            typingMistakes: this.mistakes,
             providers: Object.fromEntries(providerIds.map((id) => {
                 const {encryptedKey, baseUrl, model, models, efforts, coordinates, connected, apiKey} = this.providers[id];
                 return [id, {encryptedKey, hadKey: apiKey !== "", baseUrl, model, models, efforts, coordinates, connected}];
