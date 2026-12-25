@@ -1,5 +1,6 @@
 import type {Screenshot} from "../page.ts";
 import type {ToolDefinition} from "../tools.ts";
+import type {ModelOptions} from "../../../shared/workflow.ts";
 
 export type ToolCall = {
     id: string,
@@ -35,7 +36,9 @@ export type ModelRequest = {
     system: string,
     turns: Turn[],
     tools: ToolDefinition[],
-    signal: AbortSignal
+    signal: AbortSignal,
+    /** Settings for this request. Only ones the model takes may be given */
+    options?: ModelOptions
 };
 
 export type Fetch = (url: string, options: RequestInit) => Promise<Response>;

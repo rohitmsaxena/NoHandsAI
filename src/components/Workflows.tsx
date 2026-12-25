@@ -1,7 +1,10 @@
 import {useEffect, useRef, useState} from "react";
 import classNames from "classnames";
 import {newStep, templates} from "../lib/templates.ts";
-import {findProblem, leavesComputer, maxSteps, pageInput, requestInput, type Workflow, type WorkflowStep} from "../../shared/workflow.ts";
+import {
+    type Effort, findProblem, leavesComputer, maxAnswerTokens, maxSteps, pageInput, requestInput, supportedOptions, type Workflow,
+    type WorkflowStep
+} from "../../shared/workflow.ts";
 import {type ProviderId, providerIds, type SettingsInfo, type SidebarApi, type SidebarUiState, type StepRun, type WorkflowRun} from "../../shared/types.ts";
 import {Icon} from "./Icon.tsx";
 import {Markdown} from "./Markdown.tsx";
@@ -16,14 +19,18 @@ const providerNames: Record<ProviderId, string> = {
     anthropic: "Anthropic", openai: "OpenAI", downloaded: "Downloaded", local: "On this computer", remote: "Your own server"
 };
 
-export function Workflows({state, api, onOpenSettings}: {state: SidebarUiState, api: Api, onOpenSettings(): void}) {
+const effortNames: Record<Effort, string> = {low: "Low", medium: "Medium", high: "High", xhigh: "Very high", max: "Maximum"};
+/** The hosted providers that a step can add by entering a key */
+const keyProviders = ["anthropic", "openai"] as const;
+
+export function Workflows({state, api, onOpenSettings}: {state: SidebarUiState, api: Api, onOpenSettings(provider?: ProviderId): void}) {
     const [draft, setDraft] = useState<Workflow | null>(null);
     const {run, list} = state.workflows;
 
     if (run != null)
         return <RunView run={run} settings={state.settings} api={api} />;
     if (draft != null)
-        return <Editor workflow={draft} settings={state.settings} api={api} onClose={() => setDraft(null)} />;
+        return <Editor workflow={draft} settings={state.settings} api={api} onClose={() => setDraft(null)} onAddKey={onOpenSettings} />;
 
     return <div className="workflows">
         {list.map((workflow) => <button key={workflow.id} className="workflowRow" onClick={() => setDraft(workflow)}>
@@ -45,12 +52,14 @@ export function Workflows({state, api, onOpenSettings}: {state: SidebarUiState, 
             <small>{template.description}</small>
         </button>)}
         {state.settings.activeProvider == null && <p className="quiet">
-            Steps need a model. <button className="linkButton" onClick={onOpenSettings}>Connect one in Settings</button>, or download one under Models.
+            Steps need a model. <button className="linkButton" onClick={() => onOpenSettings()}>Connect one in Settings</button>, or download one under Models.
         </p>}
     </div>;
 }
 
-function Editor({workflow: initial, settings, api, onClose}: {workflow: Workflow, settings: SettingsInfo, api: Api, onClose(): void}) {
+function Editor({workflow: initial, settings, api, onClose, onAddKey}: {
+    workflow: Workflow, settings: SettingsInfo, api: Api, onClose(): void, onAddKey(provider: ProviderId): void
+}) {
     const [workflow, setWorkflow] = useState(initial);
     const [openStep, setOpenStep] = useState<string | null>(initial.steps[0]!.id);
     const [text, setText] = useState("");
@@ -163,6 +172,7 @@ function Editor({workflow: initial, settings, api, onClose}: {workflow: Workflow
                         onChange={(values) => changeStep(step.id, values)}
                         onMove={(by) => move(index, by)}
                         onRemove={() => changeOrder(workflow.steps.filter((other) => other !== step))}
+                        onAddKey={(provider) => void save().then(() => onAddKey(provider))}
                     />
                 </li>)}
             </ol>
@@ -230,9 +240,64 @@ function Destination({step, workflow, settings}: {step: WorkflowStep, workflow: 
     return <p className="destination leaves">Sent to {target}: {seen.join(", ") || "nothing yet"}</p>;
 }
 
-function StepCard({step, index, workflow, settings, isOpen, onToggle, onChange, onMove, onRemove}: {
+/** How the step's model should work. Only the settings that model takes are shown */
+function ModelSettings({step, settings, onChange}: {
+    step: WorkflowStep, settings: SettingsInfo, onChange(values: Partial<WorkflowStep>): void
+}) {
+    if (step.provider == null || step.model === "")
+        return null;
+
+    const {efforts, temperature} = supportedOptions(step.provider, step.model, settings);
+    const set = (values: WorkflowStep["options"]) => {
+        const options = {...step.options, ...values};
+        // A setting that's cleared goes back to the model's own default
+        onChange({options: Object.fromEntries(Object.entries(options).filter(([, value]) => value != null && !Number.isNaN(value)))});
+    };
+    const number = (text: string) => (text.trim() === "" ? undefined : Number(text));
+
+    return <fieldset className="modelSettings">
+        <legend>Model settings</legend>
+        {efforts.length > 0 && <label>
+            How hard it thinks
+            <select
+                value={step.options.effort ?? ""}
+                onChange={(event) => set({effort: (event.target.value || undefined) as Effort | undefined})}
+            >
+                <option value="">The model's default</option>
+                {efforts.map((effort) => <option key={effort} value={effort}>{effortNames[effort]}</option>)}
+            </select>
+        </label>}
+        <label>
+            Longest answer, in tokens
+            <input
+                type="number"
+                min={16}
+                max={maxAnswerTokens}
+                step={1}
+                value={step.options.maxTokens ?? ""}
+                placeholder="The model's default"
+                onChange={(event) => set({maxTokens: number(event.target.value)})}
+            />
+        </label>
+        {temperature && <label>
+            Temperature, from 0 (steady) to 2 (varied)
+            <input
+                type="number"
+                min={0}
+                max={2}
+                step={0.1}
+                value={step.options.temperature ?? ""}
+                placeholder="The model's default"
+                onChange={(event) => set({temperature: number(event.target.value)})}
+            />
+        </label>}
+    </fieldset>;
+}
+
+function StepCard({step, index, workflow, settings, isOpen, onToggle, onChange, onMove, onRemove, onAddKey}: {
     step: WorkflowStep, index: number, workflow: Workflow, settings: SettingsInfo, isOpen: boolean,
-    onToggle(): void, onChange(values: Partial<WorkflowStep>): void, onMove(by: -1 | 1): void, onRemove(): void
+    onToggle(): void, onChange(values: Partial<WorkflowStep>): void, onMove(by: -1 | 1): void, onRemove(): void,
+    onAddKey(provider: ProviderId): void
 }) {
     const label = step.name || `Step ${index + 1}`;
     const choices = [requestInput, ...(step.kind === "read" ? [pageInput] : []), ...workflow.steps.slice(0, index).map((earlier) => earlier.id)];
@@ -283,6 +348,17 @@ function StepCard({step, index, workflow, settings, isOpen, onToggle, onChange, 
                     </optgroup>)}
                 </select>
             </label>
+            {keyProviders.some((id) => !settings.providers[id].connected) && <p className="quiet addKey">
+                To use a hosted model here:
+                {keyProviders.filter((id) => !settings.providers[id].connected).map((id) => <button
+                    key={id}
+                    className="linkButton"
+                    onClick={() => onAddKey(id)}
+                >
+                    Add an {providerNames[id]} key
+                </button>)}
+            </p>}
+            <ModelSettings step={step} settings={settings} onChange={onChange} />
             <label>
                 Instructions
                 <textarea

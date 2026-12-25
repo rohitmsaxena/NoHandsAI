@@ -33,7 +33,11 @@ Small models that can't call tools are asked to write their actions as text inst
 
 Search under Models in the sidebar and pick a version. Only GGUF models are shown, because those run in llama.cpp. For models that can see, the extra file for reading images comes along automatically.
 
-Downloads continue where they stopped after an interruption, and are checked against Hugging Face's checksum. Models that ask you to accept terms need an access token. Only one downloaded model is in memory at a time, and it's unloaded after 10 minutes without use.
+Results can be ordered by downloads, likes, trending or newest. Star a model to keep it at hand. A model you download is starred too, so after you delete its files it stays under Starred, where one click downloads the same version again.
+
+Downloads continue where they stopped after an interruption, and are checked against Hugging Face's checksum. Models that ask you to accept terms need an access token.
+
+Several downloaded models stay in memory at once when they fit in 70% of the computer's memory. When the next one doesn't fit, the ones that went unused longest are unloaded first, and a model that's busy is waited for. A model is unloaded after 10 minutes without use.
 
 ## Workflows
 
@@ -43,21 +47,37 @@ A workflow is a chain of steps, each with its own model. For example:
 - Two models look for different things in the same text, and a third combines the results.
 - One model reads the open page, and another uses the browser with what it found.
 
+Each step has its model's settings: how hard it thinks, how long the answer may be, and its temperature. Only the settings a model takes are offered. A step can also add an Anthropic or OpenAI key, which is checked before it's saved.
+
 For each step you choose what it gets: your text, a picture of the open page, or the result of any earlier step. **A step's model is sent only what you picked**, plus the screenshots and tab names it needs if it uses the browser. The line under each step says where its data goes. Steps that don't depend on each other run at the same time.
 
 A step can also wait for you to check and edit its result, and mask emails, phone numbers, card numbers and similar without relying on a model. No model finds every personal detail, so keep the check on for anything sensitive.
 
 ## Browser
 
-Tabs, address bar with search, back, forward, reload, bookmarks and zoom.
+Tabs, address bar with search, back, forward, reload, bookmarks, zoom, find in page, downloads and a right-click menu. Open tabs and groups come back after a restart.
+
+Right-click a tab to put it in a group. A group has a name and a color, keeps its tabs together, and hides them when you click its name. Drag a tab onto another to move it there, and into that tab's group. A link opened from a grouped tab joins the group.
+
+Downloads go to your Downloads folder and are listed under the toolbar. A page's alert or confirm message shows in the toolbar of its own tab, so one page can't hold up the others.
 
 | Action | Shortcut (Ctrl on Windows and Linux) |
 | --- | --- |
 | New tab, close tab | Cmd+T, Cmd+W |
+| Reopen the last closed tab | Cmd+Shift+T |
+| Go to a tab by its place | Cmd+1 to Cmd+9 |
+| Find in page | Cmd+F |
+| Clear browsing data | Cmd+Shift+Backspace |
 | Address bar | Cmd+L |
 | Bookmark | Cmd+D |
 | Next or previous tab | Ctrl+Tab, Ctrl+Shift+Tab |
 | Show or hide the agent | Cmd+Shift+A |
+
+## Chats belong to tabs
+
+Every chat is attached to one tab, or to one group of tabs. The sidebar shows the chat of the tab you're looking at, and says what it's attached to. The agent is only told about the tabs of its chat, and can't switch to or close any others.
+
+A tab that the agent opens is grouped with the tab it came from, so everything a task opens stays together. One agent works at a time. A chat ends when its last tab is closed, and chats aren't kept between launches.
 
 ## How the agent works
 
@@ -84,14 +104,15 @@ While the agent is in a tab, dropdown menus open inside the page. They're normal
 ```bash
 npm test          # unit tests
 npm run test:e2e  # runs the real app against test pages and a stand-in model (needs ImageMagick; use xvfb-run without a display)
+E2E_ONLY="groups|chat" npm run test:e2e  # only the tests whose names match
 npm run lint
 npm run build     # installers, in release/
 ```
 
 | Folder | Contents |
 | --- | --- |
-| `electron/browser` | Tabs, addresses, bookmarks, permissions |
-| `electron/agent` | The agent, its mouse and keyboard, and the model providers |
+| `electron/browser` | Tabs and groups, addresses, bookmarks, downloads, the right-click menu, permissions |
+| `electron/agent` | The agent, its chats, its mouse and keyboard, and the model providers |
 | `electron/models` | Hugging Face search, downloads, and running downloaded models |
 | `electron/workflows` | Running workflows |
 | `electron/window.ts` | The window, its layout, and what each view may do |

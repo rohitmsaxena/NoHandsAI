@@ -7,7 +7,7 @@ import {Models} from "./Models.tsx";
 import {Settings} from "./Settings.tsx";
 import {Workflows} from "./Workflows.tsx";
 import "./Sidebar.css";
-import type {SidebarApi, SidebarUiState} from "../../shared/types.ts";
+import type {ChatAttachment, ProviderId, SidebarApi, SidebarUiState} from "../../shared/types.ts";
 
 const api = createApi<SidebarApi>();
 const openLink = (url: string) => void api.openLink(url);
@@ -18,6 +18,8 @@ type View = keyof typeof views | "settings";
 export function Sidebar() {
     const state = useUiState<SidebarUiState>(api.getState);
     const [view, setView] = useState<View>("agent");
+    /** Where to return after adding a key from a workflow step, and which provider to show */
+    const [keyFor, setKeyFor] = useState<{provider: ProviderId, from: View} | null>(null);
     if (state == null)
         return null;
 
@@ -47,9 +49,25 @@ export function Sidebar() {
             </button>
         </header>
 
-        {shown === "settings" && <Settings settings={state.settings} api={api} onConnected={() => setView("agent")} />}
+        {shown === "settings" && <Settings
+            key={keyFor?.provider}
+            settings={state.settings}
+            api={api}
+            open={keyFor?.provider}
+            onConnected={() => {
+                setView(keyFor?.from ?? "agent");
+                setKeyFor(null);
+            }}
+        />}
         {shown === "models" && <Models library={state.library} api={api} />}
-        {shown === "workflows" && <Workflows state={state} api={api} onOpenSettings={() => setView("settings")} />}
+        {shown === "workflows" && <Workflows
+            state={state}
+            api={api}
+            onOpenSettings={(provider) => {
+                setKeyFor(provider == null ? null : {provider, from: "workflows"});
+                setView("settings");
+            }}
+        />}
         {shown === "agent" && <>
             <div className="chatBar">
                 <select
@@ -69,9 +87,25 @@ export function Sidebar() {
                     <Icon name="plus" />
                 </button>}
             </div>
+            {state.attachment != null && <Attachment attachment={state.attachment} />}
             <Chat state={state} />
         </>}
     </div>;
+}
+
+/** Says which tabs this chat belongs to. The agent can't see or use any others */
+function Attachment({attachment}: {attachment: ChatAttachment}) {
+    const isGroup = attachment.kind === "group";
+    const name = attachment.name.trim() || (isGroup ? "Unnamed group" : "New tab");
+
+    return <p
+        className="attachment"
+        title={isGroup ? "The agent works only in this group's tabs. Tabs it opens join the group." : "The agent works only in this tab. Tabs it opens are grouped with it."}
+    >
+        <span className="attachmentDot" style={attachment.color == null ? undefined : {background: `var(--group-${attachment.color})`}} />
+        <span className="attachmentName">{isGroup ? "Group" : "Tab"}: {name}</span>
+        {isGroup && <small>{attachment.tabCount} {attachment.tabCount === 1 ? "tab" : "tabs"}</small>}
+    </p>;
 }
 
 function Chat({state}: {state: SidebarUiState}) {
@@ -93,7 +127,7 @@ function Chat({state}: {state: SidebarUiState}) {
             }}
         >
             {state.items.length === 0 && <div className="empty">
-                <p>Tell the agent what to do in this browser.</p>
+                <p>Tell the agent what to do in this {state.attachment?.kind === "group" ? "group of tabs" : "tab"}.</p>
                 <p>It works from screenshots of the tab, which go to the model you picked. Close anything private first.</p>
             </div>}
             {state.items.map((item) => <Message key={item.id} item={item} onLink={openLink} />)}
@@ -104,11 +138,19 @@ function Chat({state}: {state: SidebarUiState}) {
             request={state.pending}
             onRespond={(answer) => void api.respond(state.pending!.id, answer)}
         />}
-        <Composer status={state.status} isBlocked={state.workflows.run?.status === "running"} />
+        {state.busyElsewhere != null && <p className="elsewhere">
+            The agent is working in {state.busyElsewhere}.
+            <button className="linkButton" onClick={() => void api.showBusyChat()}>Show it</button>
+        </p>}
+        <Composer
+            status={state.status}
+            blockedBy={state.workflows.run?.status === "running" ? "A workflow is running" : state.busyElsewhere != null ? "Wait for the other chat to finish" : null}
+        />
     </>;
 }
 
-function Composer({status, isBlocked}: {status: SidebarUiState["status"], isBlocked: boolean}) {
+function Composer({status, blockedBy}: {status: SidebarUiState["status"], blockedBy: string | null}) {
+    const isBlocked = blockedBy != null;
     const [text, setText] = useState("");
     const inputRef = useRef<HTMLTextAreaElement>(null);
     const isBusy = status !== "idle";
@@ -134,7 +176,7 @@ function Composer({status, isBlocked}: {status: SidebarUiState["status"], isBloc
             ref={inputRef}
             rows={1}
             value={text}
-            placeholder={isBlocked ? "A workflow is running" : "What should I do?"}
+            placeholder={blockedBy ?? "What should I do?"}
             aria-label="Message"
             onChange={(event) => setText(event.target.value)}
             onKeyDown={(event) => {

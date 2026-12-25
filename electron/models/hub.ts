@@ -1,4 +1,4 @@
-import type {HubFile, HubModel} from "../../shared/types.ts";
+import {type HubFile, type HubModel, type HubSort, hubSorts} from "../../shared/types.ts";
 import type {Fetch} from "../agent/providers/types.ts";
 
 /** Follows one step of a request without following redirects, which Electron's fetch can't do safely */
@@ -45,9 +45,10 @@ export class Hub {
         this.getToken = getToken;
     }
 
-    /** Models in GGUF, the format llama.cpp runs, with the most downloaded first */
-    public async search(query: string, onlyVision: boolean): Promise<HubModel[]> {
-        const parameters = new URLSearchParams({search: query.trim(), filter: "gguf", sort: "downloads", direction: "-1", limit: "40"});
+    /** Models in GGUF, the format llama.cpp runs, with the most downloaded first unless another order is asked for */
+    public async search(query: string, onlyVision: boolean, sort: HubSort = "downloads"): Promise<HubModel[]> {
+        const order = hubSorts.includes(sort) ? sort : "downloads";
+        const parameters = new URLSearchParams({search: query.trim(), filter: "gguf", sort: order, direction: "-1", limit: "40"});
         if (onlyVision)
             parameters.set("pipeline_tag", "image-text-to-text");
 

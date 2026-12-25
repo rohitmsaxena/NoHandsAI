@@ -2,7 +2,7 @@ import {type FormEvent, useEffect, useState} from "react";
 import {formatSize, type Remote} from "../lib/ui.ts";
 import {Icon} from "./Icon.tsx";
 import "./Models.css";
-import type {Download, HubFile, HubModel, LibraryInfo, SidebarApi} from "../../shared/types.ts";
+import type {Download, HubFile, HubModel, HubSort, LibraryInfo, SidebarApi, StarredModel} from "../../shared/types.ts";
 
 type Api = Remote<SidebarApi>;
 const installCommand = navigator.userAgent.includes("Windows") ? "winget install llama.cpp" : "brew install llama.cpp";
@@ -23,16 +23,22 @@ export function Models({library, api}: {library: LibraryInfo, api: Api}) {
             <h2>On this computer</h2>
             {library.installed.map((model) => <div key={model.id} className="modelRow">
                 <ModelName id={model.id} canSee={model.canSee} />
-                <small>{formatSize(model.size)}{library.loadedModel === model.id && ", in memory"}</small>
+                <small>{formatSize(model.size)}{library.loadedModels.includes(model.id) && ", in memory"}</small>
                 <button
                     className="iconButton"
                     title="Delete"
                     aria-label={`Delete ${model.id}`}
-                    onClick={() => window.confirm(`Delete ${model.id.split("/").at(-1)}? You can download it again.`) && void api.removeModel(model.id)}
+                    onClick={() => window.confirm(`Delete ${model.id.split("/").at(-1)}? It stays under Starred, where you can download it again.`) &&
+                        void api.removeModel(model.id)}
                 >
                     <Icon name="trash" />
                 </button>
             </div>)}
+        </>}
+
+        {library.starred.length > 0 && <>
+            <h2>Starred</h2>
+            {library.starred.map((model) => <Starred key={model.repo} model={model} library={library} api={api} />)}
         </>}
 
         <Search library={library} api={api} />
@@ -46,6 +52,59 @@ function ModelName({id, canSee}: {id: string, canSee: boolean}) {
         <span>{rest.at(-1)!.replace(/\.gguf$/i, "")}{canSee && <span className="sees" title="Can see images"><Icon name="eye" /></span>}</span>
         <small>{owner}</small>
     </div>;
+}
+
+function StarButton({repo, canSee, library, api}: {repo: string, canSee: boolean, library: LibraryInfo, api: Api}) {
+    const isStarred = library.starred.some((model) => model.repo === repo);
+    const name = repo.split("/").at(-1);
+
+    return <button
+        className={isStarred ? "iconButton on" : "iconButton"}
+        aria-pressed={isStarred}
+        title={isStarred ? "Remove star" : "Star"}
+        aria-label={isStarred ? `Remove star from ${name}` : `Star ${name}`}
+        onClick={() => void api.starModel(repo, canSee, !isStarred)}
+    >
+        <Icon name="star" filled={isStarred} />
+    </button>;
+}
+
+/** A starred model, with the versions that were downloaded before. Those that were deleted can be fetched again from here */
+function Starred({model, library, api}: {model: StarredModel, library: LibraryInfo, api: Api}) {
+    const [isOpen, setIsOpen] = useState(false);
+    const isHere = (id: string) => library.installed.some((other) => other.id === id);
+    const isComing = (id: string) => library.downloads.some((other) => other.id === id);
+    const deleted = model.versions.filter((version) => !isHere(version.id));
+    const kept = model.versions.length - deleted.length;
+
+    return <section className="hubModel starred">
+        <div className="hubModelTop">
+            <button aria-expanded={isOpen} title="Show all versions" onClick={() => setIsOpen(!isOpen)}>
+                <ModelName id={model.repo} canSee={model.canSee} />
+                <small>{kept > 0 ? "On this computer" : deleted.length > 0 ? "Not on this computer" : "Not downloaded yet"}</small>
+            </button>
+            <StarButton repo={model.repo} canSee={model.canSee} library={library} api={api} />
+        </div>
+        {!isOpen && deleted.map((version) => {
+            const name = version.id.split("/").at(-1)!.replace(/\.gguf$/i, "");
+            return <div key={version.id} className="fileRow">
+                <div className="modelName">
+                    <span title={name}>{name}</span>
+                    <small>{formatSize(version.size)}, deleted from this computer</small>
+                </div>
+                <button
+                    className="iconButton"
+                    title={isComing(version.id) ? "Downloading" : "Download again"}
+                    aria-label={`Download ${name} again`}
+                    disabled={isComing(version.id)}
+                    onClick={() => void api.downloadModel(version.id)}
+                >
+                    <Icon name="download" />
+                </button>
+            </div>;
+        })}
+        {isOpen && <Files repo={model.repo} library={library} api={api} />}
+    </section>;
 }
 
 function DownloadRow({download, api}: {download: Download, api: Api}) {
@@ -73,6 +132,7 @@ function DownloadRow({download, api}: {download: Download, api: Api}) {
 function Search({library, api}: {library: LibraryInfo, api: Api}) {
     const [query, setQuery] = useState("");
     const [onlyVision, setOnlyVision] = useState(false);
+    const [sort, setSort] = useState<HubSort>("downloads");
     const [models, setModels] = useState<HubModel[] | null>(null);
     const [error, setError] = useState<string | null>(null);
     const [openRepo, setOpenRepo] = useState<string | null>(null);
@@ -80,7 +140,7 @@ function Search({library, api}: {library: LibraryInfo, api: Api}) {
     useEffect(() => {
         let isCurrent = true;
         const timer = setTimeout(async () => {
-            const result = await api.searchModels(query, onlyVision).catch(() => ({ok: false, error: "Something went wrong."}) as const);
+            const result = await api.searchModels(query, onlyVision, sort).catch(() => ({ok: false, error: "Something went wrong."}) as const);
             if (!isCurrent)
                 return;
 
@@ -92,7 +152,7 @@ function Search({library, api}: {library: LibraryInfo, api: Api}) {
             isCurrent = false;
             clearTimeout(timer);
         };
-    }, [query, onlyVision]);
+    }, [query, onlyVision, sort]);
 
     return <>
         <h2>Hugging Face</h2>
@@ -104,18 +164,29 @@ function Search({library, api}: {library: LibraryInfo, api: Api}) {
             aria-label="Search Hugging Face"
             onChange={(event) => setQuery(event.target.value)}
         />
-        <label className="filter">
-            <input type="checkbox" checked={onlyVision} onChange={(event) => setOnlyVision(event.target.checked)} />
-            Can see images (needed for browsing)
-        </label>
+        <div className="filters">
+            <label className="filter">
+                <input type="checkbox" checked={onlyVision} onChange={(event) => setOnlyVision(event.target.checked)} />
+                Can see images (needed for browsing)
+            </label>
+            <select aria-label="Order" value={sort} onChange={(event) => setSort(event.target.value as HubSort)}>
+                <option value="downloads">Most downloaded</option>
+                <option value="likes">Most liked</option>
+                <option value="trendingScore">Trending</option>
+                <option value="createdAt">Newest</option>
+            </select>
+        </div>
         {error != null && <p className="formError" role="alert">{error}</p>}
         {models == null && <p className="quiet">Loading…</p>}
         {models?.length === 0 && error == null && <p className="quiet">Nothing found. Only GGUF models are shown, because those run here.</p>}
         {models?.map((model) => <section key={model.repo} className="hubModel">
-            <button aria-expanded={openRepo === model.repo} onClick={() => setOpenRepo(openRepo === model.repo ? null : model.repo)}>
-                <ModelName id={model.repo} canSee={model.canSee} />
-                <small>{count.format(model.downloads)} downloads</small>
-            </button>
+            <div className="hubModelTop">
+                <button aria-expanded={openRepo === model.repo} onClick={() => setOpenRepo(openRepo === model.repo ? null : model.repo)}>
+                    <ModelName id={model.repo} canSee={model.canSee} />
+                    <small>{count.format(model.downloads)} downloads, {count.format(model.likes)} likes</small>
+                </button>
+                <StarButton repo={model.repo} canSee={model.canSee} library={library} api={api} />
+            </div>
             {openRepo === model.repo && <Files repo={model.repo} library={library} api={api} />}
         </section>)}
     </>;

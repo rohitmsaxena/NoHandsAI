@@ -7,7 +7,7 @@ import type {ProviderId} from "../shared/types.ts";
 
 const image = {data: "QUJD", mediaType: "image/jpeg", width: 1, height: 1} as const;
 const step = (id: string, provider: ProviderId, inputs: string[], more: Partial<WorkflowStep> = {}): WorkflowStep => ({
-    id, name: id, kind: "read", provider, model: "m", instructions: `Do ${id}`, inputs, review: false, mask: false, ...more
+    id, name: id, kind: "read", provider, model: "m", instructions: `Do ${id}`, inputs, review: false, mask: false, options: {}, ...more
 });
 const workflow = (...steps: WorkflowStep[]): Workflow => ({id: "w", name: "W", steps});
 
@@ -22,7 +22,7 @@ function create(reply: (provider: ProviderId, request: ModelRequest) => Promise<
         }),
         coordinatesFor: () => "pixels",
         approval: "risky"
-    }, null as never, async () => image, () => undefined);
+    }, async () => image, () => undefined);
     return {runner, sent};
 }
 const statuses = (runner: WorkflowRunner) => runner.describe()!.steps.map(({status}) => status);

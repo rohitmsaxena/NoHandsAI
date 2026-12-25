@@ -6,7 +6,7 @@ import {readJson, writeJson} from "../store.ts";
 import {type Hub, HubError, isRepo, isSafeModelPath, type ModelVersion, type RemoteFile} from "./hub.ts";
 import type {KeyVault} from "../agent/settings.ts";
 import type {Fetch} from "../agent/providers/types.ts";
-import type {Download, HubFile, HubModel, InstalledModel, Result} from "../../shared/types.ts";
+import type {Download, HubFile, HubModel, HubSort, InstalledModel, Result, StarredModel} from "../../shared/types.ts";
 
 type Installed = InstalledModel & {
     /** Paths inside the models folder. The first is the one to load */
@@ -15,6 +15,9 @@ type Installed = InstalledModel & {
 };
 
 const spareDiskSpace = 2e9;
+const maxStars = 200;
+const repoOf = (id: string) => id.split("/").slice(0, 2)
+    .join("/");
 
 /** Finds models on Hugging Face, downloads them, and keeps track of what's on disk */
 export class ModelLibrary {
@@ -28,6 +31,7 @@ export class ModelLibrary {
     private readonly running = new Map<string, AbortController>();
     private downloads: Download[] = [];
     private items: Installed[] = [];
+    private stars: StarredModel[] = [];
     private token = "";
     private lastUpdate = 0;
     /** Downloads run one after another. Versions of a model can share a file, which two downloads would damage */
@@ -49,7 +53,7 @@ export class ModelLibrary {
     }
 
     public describe() {
-        return {installed: [...this.installed], downloads: this.downloads, hasToken: this.token !== ""};
+        return {installed: [...this.installed], starred: this.stars, downloads: this.downloads, hasToken: this.token !== ""};
     }
 
     public async load() {
@@ -68,11 +72,39 @@ export class ModelLibrary {
                 });
         }
 
+        this.stars = (Array.isArray(saved?.stars) ? saved.stars : [])
+            .filter((star: any) => typeof star?.repo === "string" && isRepo(star.repo))
+            .slice(0, maxStars)
+            .map((star: any): StarredModel => ({
+                repo: star.repo,
+                canSee: star.canSee === true,
+                versions: (Array.isArray(star.versions) ? star.versions : [])
+                    .filter((version: any) => typeof version?.id === "string" && repoOf(version.id) === star.repo)
+                    .map((version: any) => ({id: version.id, size: Number(version.size) || 0}))
+            }));
+        // Models from before there were stars are kept at hand too
+        for (const item of this.items)
+            this.remember(item.id, item.size, item.canSee);
+
         this.onChange();
     }
 
-    public async search(query: string, onlyVision: boolean): Promise<Result<HubModel[]>> {
-        return await toResult(() => this.hub.search(query, onlyVision));
+    public async search(query: string, onlyVision: boolean, sort?: HubSort): Promise<Result<HubModel[]>> {
+        return await toResult(() => this.hub.search(query, onlyVision, sort));
+    }
+
+    /** Stars a model, or takes the star off. Downloaded files stay either way */
+    public async star(repo: string, canSee: boolean, isStarred: boolean) {
+        if (!isRepo(repo))
+            return;
+
+        if (!isStarred)
+            this.stars = this.stars.filter((star) => star.repo !== repo);
+        else if (!this.stars.some((star) => star.repo === repo) && this.stars.length < maxStars)
+            this.stars = [{repo, canSee, versions: []}, ...this.stars];
+
+        await this.save();
+        this.onChange();
     }
 
     public async listFiles(repo: string): Promise<Result<HubFile[]>> {
@@ -122,6 +154,8 @@ export class ModelLibrary {
                 id, size: version.size, canSee: version.canSee, files: version.files.map(local),
                 vision: version.vision == null ? null : local(version.vision)
             }];
+            // A downloaded model is starred, so it stays listed and can be fetched again after its files are deleted
+            this.remember(id, version.size, version.canSee);
             await this.save();
             this.downloads = this.downloads.filter((download) => download.id !== id);
         } catch (error) {
@@ -163,8 +197,7 @@ export class ModelLibrary {
 
         // Versions of the same model share the file that reads images
         const stillUsed = new Set(this.items.flatMap((other) => [...other.files, other.vision]));
-        const repo = id.split("/").slice(0, 2)
-            .join("/");
+        const repo = repoOf(id);
         if ([...this.running.keys()].some((other) => other.startsWith(`${repo}/`)))
             stillUsed.add(item.vision);
 
@@ -179,7 +212,9 @@ export class ModelLibrary {
     /** Full paths of an installed model's files */
     public locate(id: string) {
         const item = this.items.find((other) => other.id === id);
-        return item == null ? null : {model: this.resolve(item.files[0]!), vision: item.vision == null ? null : this.resolve(item.vision)};
+        return item == null
+            ? null
+            : {model: this.resolve(item.files[0]!), vision: item.vision == null ? null : this.resolve(item.vision), size: item.size};
     }
 
     public async setToken(token: string): Promise<Result<null>> {
@@ -206,8 +241,7 @@ export class ModelLibrary {
         if (known != null)
             return known;
 
-        const repo = id.split("/").slice(0, 2)
-            .join("/");
+        const repo = repoOf(id);
         const version = isRepo(repo) ? (await this.hub.versions(repo, os.totalmem())).find((item) => item.id === id) : undefined;
         if (version == null)
             throw new HubError("That model isn't on Hugging Face any more.");
@@ -280,6 +314,18 @@ export class ModelLibrary {
         await fs.rename(partial, target);
     }
 
+    /** Notes that a version was downloaded, starring its model if it wasn't */
+    private remember(id: string, size: number, canSee: boolean) {
+        const repo = repoOf(id);
+        const star = this.stars.find((other) => other.repo === repo) ?? {repo, canSee, versions: []};
+        const updated: StarredModel = {
+            ...star, canSee: star.canSee || canSee, versions: [...star.versions.filter((version) => version.id !== id), {id, size}]
+        };
+        this.stars = this.stars.includes(star)
+            ? this.stars.map((other) => (other === star ? updated : other))
+            : [updated, ...this.stars].slice(0, maxStars);
+    }
+
     private update(id: string, download: Download, isFrequent = false) {
         const exists = this.downloads.some((item) => item.id === id);
         this.downloads = exists ? this.downloads.map((item) => (item.id === id ? download : item)) : [...this.downloads, download];
@@ -307,7 +353,8 @@ export class ModelLibrary {
     private async save() {
         writeJson(this.listPath, {
             encryptedToken: this.token === "" ? null : await this.vault.encrypt(this.token),
-            models: this.items
+            models: this.items,
+            stars: this.stars
         });
     }
 }

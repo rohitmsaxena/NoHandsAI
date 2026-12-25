@@ -68,14 +68,36 @@ const pages = {
     "/dialog": () => page("Dialog", `<button style="position:absolute;left:200px;top:200px;width:120px;height:60px;background:rgb(255,0,0);border:0"
         onclick="setTimeout(()=>{alert('hi');document.title='Alert closed'},50)"></button>`),
     "/scroll": () => page("Scroll", "<div style=\"position:absolute;top:1400px;left:200px;width:100px;height:60px;background:rgb(0,0,255)\" onclick=\"document.title='Found below'\"></div>"),
+    "/find": () => page("Find", "<p>A needle here, a needle there, and one more needle at the end.</p>"),
     "/spa": () => page("SPA", "<button id=b onclick=\"history.pushState({},'','/spa/two')\">x</button><script>window.loads=(window.loads||0)+1</script>"),
     "/hostile": () => page("Hostile", `<script>
         window.found = {ipc: typeof window.nohands, node: typeof window.require, process: typeof window.process};
         Notification.requestPermission().then((value) => found.notify = value);
     </script>`)
 };
+let cachedHits = 0;
 const site = http.createServer((request, response) => {
-    const make = pages[new URL(request.url, "http://x").pathname] ?? pages["/spa"];
+    const {pathname} = new URL(request.url, "http://x");
+    if (pathname === "/file.bin") {
+        response.setHeader("content-disposition", "attachment; filename=\"report.txt\"");
+        response.setHeader("content-type", "application/octet-stream");
+        return response.end(Buffer.alloc(50_000, 65));
+    }
+    if (pathname === "/cookie") {
+        // Says whether the browser brought back the cookie from an earlier visit
+        const isKnown = /seen=1/.test(request.headers.cookie ?? "");
+        response.setHeader("set-cookie", "seen=1; Max-Age=3600; Path=/");
+        response.setHeader("content-type", "text/html");
+        return response.end(page(`Cookie: ${isKnown ? "returned" : "new"}`, "<script src=/cached.js></script>"));
+    }
+    if (pathname === "/cached.js") {
+        cachedHits++;
+        response.setHeader("cache-control", "max-age=3600");
+        response.setHeader("content-type", "text/javascript");
+        return response.end("window.cached = true;");
+    }
+
+    const make = pages[pathname] ?? pages["/spa"];
     response.setHeader("content-type", "text/html");
     response.end(make(site.address().port));
 });
@@ -201,11 +223,18 @@ const environment = {...process.env};
 for (const name of Object.keys(environment)) if (/proxy/i.test(name)) delete environment[name];
 environment.NOHANDS_HUB_URL = `http://localhost:${hub.address().port}`;
 environment.PATH = `${bin}${path.delimiter}${environment.PATH}`;
-const app = await electron.launch({
+environment.NOHANDS_ENGINE_FOLDER = bin;
+const downloadsFolder = path.join(profile, "downloads");
+fs.mkdirSync(downloadsFolder);
+environment.NOHANDS_DOWNLOADS = downloadsFolder;
+const launchOptions = {
     executablePath: electronPath,
-    args: [root, `--user-data-dir=${profile}`, ...(process.env.E2E_SCALE ? [`--force-device-scale-factor=${process.env.E2E_SCALE}`] : []), ...(process.getuid?.() === 0 ? ["--no-sandbox"] : [])],
+    // Screens with a wide color range would otherwise change the colors that the stand-in model looks for.
+    // On a Mac, saving a key would stop to ask for the keychain, so the tests get a stand-in for it
+    args: [root, `--user-data-dir=${profile}`, "--force-color-profile=srgb", "--use-mock-keychain", ...(process.env.E2E_SCALE ? [`--force-device-scale-factor=${process.env.E2E_SCALE}`] : []), ...(process.getuid?.() === 0 ? ["--no-sandbox"] : [])],
     env: environment
-});
+};
+const app = await electron.launch(launchOptions);
 const appProcess = app.process();
 const appLog = [];
 appProcess.stderr.on("data", (data) => appLog.push(String(data)));
@@ -234,8 +263,11 @@ const inPage = (pathname, code) => app.evaluate(async ({webContents}, {url, code
     if (contents == null) throw new Error(`No tab at ${url}`);
     return await contents.executeJavaScript(code);
 }, {url: origin + pathname, code});
+/** Waits until the toolbar shows the tab that's active, so that what's typed next goes to that tab's address bar */
+const shown = () => until(async () => await toolbar.getByLabel("Address").getAttribute("data-tab") === (await browser()).activeTabId, "the active tab");
 const open = async (pathname) => {
     const address = toolbar.getByLabel("Address");
+    await shown();
     await address.click();
     await address.fill(origin + pathname);
     await address.press("Enter");
@@ -246,6 +278,8 @@ const open = async (pathname) => {
 };
 const ask = async (text, steps, {finish = true} = {}) => {
     plan = steps;
+    // The sidebar hears that the last task ended a moment after it did, and ignores a message sent before that
+    await sidebar.getByRole("button", {name: "Send"}).waitFor();
     await sidebar.getByRole("textbox", {name: "Message"}).fill(text);
     await sidebar.getByRole("textbox", {name: "Message"}).press("Enter");
     if (finish) {
@@ -258,7 +292,10 @@ const ask = async (text, steps, {finish = true} = {}) => {
     }
 };
 const capture = async (name) => {
-    if (shots) execFileSync("import", ["-window", "root", path.join(shots, `${name}.png`)]);
+    if (!shots) return;
+    // Only X11 can take a picture of the whole window from outside. Elsewhere the toolbar and sidebar are saved by themselves
+    if (process.platform === "linux") execFileSync("import", ["-window", "root", path.join(shots, `${name}.png`)]);
+    else for (const [part, ui] of [["toolbar", toolbar], ["sidebar", sidebar]]) await ui.screenshot({path: path.join(shots, `${name}-${part}.png`)});
 };
 const only = process.env.E2E_ONLY;
 /**
@@ -275,6 +312,7 @@ async function test(name, run) {
     } catch (error) {
         results.push([false, name]);
         console.log(`FAIL  ${name}\n      ${error.stack}`);
+        console.log("      tabs", JSON.stringify((await browser().catch(() => null))?.tabs?.map((tab) => [tab.title, tab.url, tab.isLoading, tab.dialog?.kind])));
         console.log("      requests", requests.length, "items", JSON.stringify((await agent().catch(() => null))?.items?.slice(-4)));
         await capture(`fail-${results.length}`).catch(() => undefined);
         await sidebar.evaluate(() => window.nohands.call("stop", [])).catch(() => undefined);
@@ -475,7 +513,9 @@ await test("keeps working in its tab while the user looks at another", async () 
     await until(async () => (await agent()).items.some((item) => item.text === "Wait"), "wait step");
     await toolbar.getByLabel("New tab").click();
     await open("/scroll");
-    await until(async () => (await agent()).status === "idle", "finish", 30_000);
+    // The new tab has a chat of its own, which waits for the agent that's working in the other one
+    assert.notEqual((await agent()).busyElsewhere, null);
+    await until(async () => (await agent()).busyElsewhere == null, "finish", 30_000);
     assert.equal((await active()).title, "Scroll");
     assert.equal(await inPage("/", "document.getElementById('name').value"), "background");
     assert.equal((await inPage("/scroll", "log")).filter((event) => event.type === "mousedown").length, 0);
@@ -494,6 +534,193 @@ await test("switches and closes tabs without reloading them", async () => {
     const before = await count();
     await toolbar.getByLabel("Close SPA").click();
     await until(async () => await count() === before - 1, "closed page to be destroyed");
+});
+
+const callToolbar = (method, ...args) => toolbar.evaluate(([name, values]) => window.nohands.call(name, values), [method, args]);
+const newTab = () => callToolbar("newTab");
+/** Closes every tab but one, which shows the form */
+const startOver = async () => {
+    await newTab();
+    await open("/");
+    const keep = (await browser()).activeTabId;
+    for (const tab of (await browser()).tabs) if (tab.id !== keep) await callToolbar("closeTab", tab.id);
+    await until(async () => (await browser()).tabs.length === 1, "one tab left");
+};
+
+await test("groups tabs, keeps them together, and collapses them", async () => {
+    await startOver();
+    await newTab();
+    await open("/scroll");
+    await newTab();
+    await open("/select");
+    const [form, scroll, select] = (await browser()).tabs;
+
+    // A new group asks for its name, and starts where its first tab is
+    await toolbar.getByRole("tab", {name: "Form"}).click();
+    await callToolbar("groupTab", form.id);
+    await toolbar.getByLabel("Group name").fill("Trip");
+    await toolbar.getByLabel("Group name").press("Enter");
+    const group = await until(async () => (await browser()).groups.find((item) => item.name === "Trip"), "named group");
+    assert.equal((await browser()).editingGroupId, null);
+
+    // A tab that joins moves next to the others
+    await callToolbar("groupTab", select.id, group.id);
+    assert.deepEqual((await browser()).tabs.map((tab) => [tab.title, tab.groupId === group.id]), [["Form", true], ["Select", true], ["Scroll", false]]);
+    await capture("groups");
+
+    // Collapsing hides its tabs and moves on to one that can be seen
+    await toolbar.getByRole("button", {name: /^Group Trip, 2 tabs/}).click();
+    await until(async () => (await browser()).groups[0].collapsed, "collapsed");
+    await until(async () => await toolbar.getByRole("tab").count() === 1, "its tabs to be hidden");
+    assert.equal((await active()).title, "Scroll");
+    assert.equal(await inPage("/", "document.title"), "Form");
+    await toolbar.getByRole("button", {name: /^Group Trip/}).click();
+    await until(async () => await toolbar.getByRole("tab").count() === 3, "expanded");
+
+    // Dragging a tab onto another puts it beside that one, in its group
+    await callToolbar("moveTab", scroll.id, form.id, "after");
+    assert.deepEqual((await browser()).tabs.map((tab) => tab.title), ["Form", "Scroll", "Select"]);
+    assert((await browser()).tabs.every((tab) => tab.groupId === group.id));
+
+    // Leaving the group puts a tab after it. The group goes when its last tab does
+    await callToolbar("ungroupTab", form.id);
+    assert.deepEqual((await browser()).tabs.map((tab) => [tab.title, tab.groupId != null]), [["Scroll", true], ["Select", true], ["Form", false]]);
+    await callToolbar("removeGroup", group.id);
+    assert.equal((await browser()).groups.length, 0);
+});
+
+await test("reopens a closed tab, in the group it was in", async () => {
+    await startOver();
+    await callToolbar("groupTab", (await active()).id);
+    await toolbar.getByLabel("Group name").press("Escape");
+    await newTab();
+    await open("/scroll");
+    const group = (await browser()).groups[0];
+    await callToolbar("groupTab", (await active()).id, group.id);
+    await callToolbar("closeTab", (await active()).id);
+    await until(async () => (await browser()).tabs.length === 1, "closed");
+    await callToolbar("reopenClosedTab");
+    const reopened = await until(async () => (await browser()).tabs.find((tab) => tab.title === "Scroll"), "reopened");
+    assert.equal(reopened.groupId, group.id);
+    await callToolbar("removeGroup", group.id);
+});
+
+await test("keeps a chat for each tab, and shows the one that belongs to the tab on screen", async () => {
+    await startOver();
+    await ask("Say hello", ["Hello from the form tab."]);
+    assert.equal((await agent()).attachment.kind, "tab");
+    assert.equal((await agent()).attachment.name, "Form");
+    await newTab();
+    await open("/scroll");
+    await until(async () => (await agent()).items.length === 0, "an empty chat for the new tab");
+    await sidebar.getByText("Tab: Scroll").waitFor();
+    await ask("Say hello again", ["Hello from the other tab."]);
+    await toolbar.getByRole("tab", {name: "Form"}).click();
+    await until(async () => (await agent()).items.at(-1)?.text === "Hello from the form tab.", "the first chat again");
+
+    // A tab that joins a group brings its chat along
+    await callToolbar("groupTab", (await active()).id);
+    await toolbar.getByLabel("Group name").fill("Work");
+    await toolbar.getByLabel("Group name").press("Enter");
+    await sidebar.getByText("Group: Work").waitFor();
+    assert.equal((await agent()).items.at(-1).text, "Hello from the form tab.");
+    await callToolbar("removeGroup", (await browser()).groups[0].id);
+    await until(async () => (await agent()).attachment.kind === "tab", "a tab's chat again");
+    assert.equal((await agent()).items.at(-1).text, "Hello from the form tab.");
+});
+
+await test("shows the agent only the tabs of its chat, and groups the tabs it opens", async () => {
+    await startOver();
+    await newTab();
+    await open("/scroll");
+    await toolbar.getByRole("tab", {name: "Form"}).click();
+    await ask("Open the child page", [["open_tab", {address: `${origin}/child`}], ["switch_tab", {number: 3}], "Opened."]);
+
+    const sent = JSON.stringify(requests.at(-1).messages);
+    assert.match(sent, /1\. Form /);
+    assert.match(sent, /2\. Child /);
+    assert.doesNotMatch(sent, /\d\. Scroll /, "the model was told about a tab outside its chat");
+    assert.match(sent, /no tab with that number/);
+
+    const state = await browser();
+    assert.equal(state.groups.length, 1);
+    assert.deepEqual(state.tabs.map((tab) => [tab.title, tab.groupId === state.groups[0].id]), [["Form", true], ["Child", true], ["Scroll", false]]);
+    assert.equal((await agent()).attachment.kind, "group");
+    assert.equal((await agent()).attachment.tabCount, 2);
+    await capture("attached-chat");
+    assert((await agent()).items.some((item) => item.text === "Open the child page"), "the chat didn't follow its tab into the group");
+
+    // The tab that was left out has its own, empty chat
+    await toolbar.getByRole("tab", {name: "Scroll"}).click();
+    await until(async () => (await agent()).items.length === 0, "the other tab's chat");
+});
+
+await test("lets one agent work at a time, and says where it is", async () => {
+    await startOver();
+    await ask("Ask me", [["ask_user", {question: "Which one?"}], "Thanks."], {finish: false});
+    await until(async () => (await agent()).status === "waiting", "question");
+    await newTab();
+    await open("/scroll");
+    await sidebar.getByText("The agent is working in Form.").waitFor();
+    assert.equal((await agent()).status, "idle");
+    assert(await sidebar.getByRole("button", {name: "Send"}).isDisabled());
+    await sidebar.evaluate(() => window.nohands.call("send", ["Ignored"]));
+    assert.equal((await agent()).items.length, 0);
+    await sidebar.getByRole("button", {name: "Show it"}).click();
+    await until(async () => (await active()).title === "Form", "the working chat's tab");
+    await sidebar.getByPlaceholder(/Answer/).fill("That one");
+    await sidebar.getByRole("button", {name: "Reply"}).click();
+    await until(async () => (await agent()).status === "idle", "finish");
+});
+
+await test("ends a chat when its last tab closes", async () => {
+    await startOver();
+    await ask("Say hello", ["Hello."]);
+    const first = (await active()).id;
+    await newTab();
+    await open("/scroll");
+    await callToolbar("closeTab", first);
+    await callToolbar("reopenClosedTab");
+    await until(async () => (await active()).title === "Form", "the tab back");
+    assert.equal((await agent()).items.length, 0);
+});
+
+await test("finds text in the page", async () => {
+    await startOver();
+    await open("/find");
+    await app.evaluate(({Menu}) => Menu.getApplicationMenu().getMenuItemById("find")
+        .click());
+    const input = toolbar.getByLabel("Find in page");
+    await input.fill("needle");
+    await toolbar.getByText("1 of 3").waitFor();
+    await input.press("Enter");
+    await toolbar.getByText("2 of 3").waitFor();
+    await capture("find");
+    await toolbar.getByLabel("Previous match").click();
+    await toolbar.getByText("1 of 3").waitFor();
+    await input.fill("haystack");
+    await toolbar.getByText("Not found").waitFor();
+    await input.press("Escape");
+    await until(async () => (await browser()).find == null, "the find bar to close");
+});
+
+await test("saves downloads in the downloads folder and lists them", async () => {
+    await startOver();
+    await inPage("/", "location.href = '/file.bin'; void 0");
+    const file = await until(async () => (await browser()).downloads.find((item) => item.status === "done"), "download");
+    assert.equal(file.name, "report.txt");
+    assert.equal(path.dirname(file.path), downloadsFolder);
+    assert.equal(fs.statSync(file.path).size, 50_000);
+    await toolbar.getByRole("button", {name: /report\.txt/}).waitFor();
+    await capture("downloads");
+
+    // A second file with the same name doesn't replace the first
+    await inPage("/", "location.href = '/file.bin'; void 0");
+    await until(async () => (await browser()).downloads.filter((item) => item.status === "done").length === 2, "second download");
+    assert.deepEqual(fs.readdirSync(downloadsFolder).toSorted(), ["report (1).txt", "report.txt"]);
+    await toolbar.getByRole("button", {name: "Clear"}).click();
+    await until(async () => !(await browser()).downloadsOpen, "the list to close");
+    assert.equal((await active()).title, "Form");
 });
 
 await test("goes back and forward", async () => {
@@ -551,6 +778,30 @@ await test("doesn't hang on a page dialog", async () => {
     await ask("Click", [["screenshot"], (messages) => ["click", findColor(messages, red)], "The page has a dialog open."], {finish: false});
     await until(async () => (await agent()).status === "idle", "finish", 40_000);
     await capture("dialog");
+
+    // The agent's connection closes the message when it lets go of the page, and the toolbar notices
+    await until(async () => (await active()).dialog == null, "the closed message to go away");
+
+    // A message is answered in the toolbar of its tab, and the page carries on
+    await inPage("/dialog", "setTimeout(() => { alert('hello there'); document.title = 'Second alert closed' }, 0); void 0");
+    await toolbar.getByText("hello there").waitFor();
+    await toolbar.getByRole("alertdialog").getByRole("button", {name: "OK"})
+        .click();
+    await until(async () => (await active()).title === "Second alert closed", "the page to carry on");
+
+    // Going to another tab closes it, so it can't keep the rest of the app waiting
+    await inPage("/dialog", "setTimeout(() => { document.title = 'Left: ' + confirm('Stay?') }, 0); void 0");
+    await toolbar.getByText("Stay?").waitFor();
+    await newTab();
+    await open("/scroll");
+    assert.equal(await toolbar.getByRole("alertdialog").count(), 0);
+    await until(async () => (await browser()).tabs.some((tab) => tab.title === "Left: false" && tab.dialog == null), "the message to close");
+
+    await open("/select");
+    await inPage("/select", "setTimeout(() => { document.title = 'Confirmed: ' + confirm('Sure?') }, 0); void 0");
+    await toolbar.getByRole("alertdialog").getByRole("button", {name: "Cancel"})
+        .click();
+    await until(async () => (await active()).title === "Confirmed: false", "the confirm's answer");
 });
 
 const goTo = (name) => sidebar.getByRole("navigation").getByRole("button", {name})
@@ -560,7 +811,7 @@ await test("finds and downloads a model from Hugging Face, even when the connect
     await goTo("Models");
     await sidebar.getByText("One thing to install first").waitFor();
     await sidebar.getByRole("searchbox").fill("tiny");
-    await sidebar.getByRole("button", {name: /Tiny-GGUF/}).click();
+    await sidebar.getByRole("button", {name: /^Tiny-GGUF/}).click();
     await sidebar.getByText(/Tiny-F16/).waitFor();
     await capture("models");
     await sidebar.evaluate(() => window.nohands.call("setHubToken", ["hf_secret"]));
@@ -571,6 +822,8 @@ await test("finds and downloads a model from Hugging Face, even when the connect
     await until(async () => (await agent()).library.installed.length === 1, "download", 30_000);
     assert(storageHeaders.at(-1).range, "it started over");
     assert(storageHeaders.every((headers) => headers.authorization == null), "the token was sent to the storage server");
+    // A downloaded model is starred, so it stays at hand
+    assert.deepEqual((await agent()).library.starred.map((model) => [model.repo, model.versions.length]), [["tests/Tiny-GGUF", 1]]);
     fs.renameSync(path.join(bin, "hidden"), path.join(bin, "llama-server"));
     await sidebar.getByRole("button", {name: "Check again"}).click();
     await until(async () => (await agent()).settings.providers.downloaded.connected, "engine");
@@ -653,7 +906,7 @@ await test("runs steps side by side, with a downloaded model in one of them", as
     assert(run.steps[0].text.length > 0);
     console.log(`      downloaded model said: ${JSON.stringify(run.steps[0].text.slice(0, 60))}`);
     assert.match(hostedRequests[0], /Result of “facts”.*Risks found/);
-    assert.equal((await agent()).library.loadedModel, model.id);
+    assert.deepEqual((await agent()).library.loadedModels, [model.id]);
     await sidebar.getByRole("button", {name: "Close"}).click();
 });
 
@@ -681,7 +934,69 @@ await test("deletes a downloaded model and unloads it", async () => {
     const [model] = (await agent()).library.installed;
     await sidebar.evaluate((id) => window.nohands.call("removeModel", [id]), model.id);
     const {library, settings} = await agent();
-    assert.deepEqual([library.installed.length, library.loadedModel, settings.providers.downloaded.connected], [0, null, false]);
+    assert.deepEqual([library.installed.length, library.loadedModels.length, settings.providers.downloaded.connected], [0, 0, false]);
+    await goTo("Agent");
+});
+
+await test("keeps a deleted model starred, and downloads it again from there", async () => {
+    await goTo("Models");
+    assert.deepEqual((await agent()).library.starred.map((model) => model.repo), ["tests/Tiny-GGUF"]);
+    await sidebar.getByText("deleted from this computer").waitFor();
+    await sidebar.getByRole("button", {name: "Download Tiny-Q4_K_M again"}).click();
+    await until(async () => (await agent()).library.installed.length === 1, "download", 30_000);
+    await sidebar.getByText("On this computer", {exact: true}).first()
+        .waitFor();
+
+    // Stars are set and removed from the search results, without downloading anything
+    await sidebar.getByRole("searchbox").fill("tiny-vl");
+    await sidebar.getByRole("button", {name: "Star Tiny-VL-GGUF"}).click();
+    await until(async () => (await agent()).library.starred.length === 2, "star");
+    await sidebar.getByText("Not downloaded yet").waitFor();
+    await capture("starred");
+    await sidebar.getByRole("button", {name: "Remove star from Tiny-VL-GGUF"}).first()
+        .click();
+    await until(async () => (await agent()).library.starred.length === 1, "star removed");
+    assert.equal((await agent()).library.installed.length, 1);
+    await goTo("Agent");
+});
+
+await test("keeps two downloaded models in memory, and gives each step its own settings", async () => {
+    await sidebar.evaluate(() => window.nohands.call("downloadModel", ["tests/Tiny-VL-GGUF/Tiny-Q4_K_M.gguf"]));
+    const models = await until(async () => {
+        const {installed} = (await agent()).library;
+        return installed.length === 2 ? installed : null;
+    }, "second model", 30_000);
+    const step = (id, provider, model, options) => (
+        {id, name: id, kind: "read", provider, model, instructions: `Do ${id}`, inputs: ["request"], review: false, mask: false, options}
+    );
+    const workflow = {id: "pair", name: "Pair", steps: [
+        step("one", "downloaded", models[0].id, {}), step("two", "downloaded", models[1].id, {}),
+        // An effort is left out for a model that doesn't take one
+        step("three", "local", "test-vl", {temperature: 0.3, maxTokens: 50, effort: "high"})
+    ]};
+    plan = ["Third"];
+    await goTo("Workflows");
+    assert(await sidebar.evaluate((json) => window.nohands.call("saveWorkflow", [json]), JSON.stringify(workflow)));
+    const result = await sidebar.evaluate(() => window.nohands.call("runWorkflow", ["pair", "Hello"]));
+    assert(result.ok, result.error);
+    const run = await until(async () => {
+        const {workflows} = await agent();
+        return workflows.run.status === "running" ? null : workflows.run;
+    }, "workflow", 90_000);
+    assert.equal(run.status, "done", JSON.stringify(run.steps));
+    assert.deepEqual((await agent()).library.loadedModels.toSorted(), models.map((model) => model.id).toSorted());
+    assert.deepEqual([requests.at(-1).temperature, requests.at(-1).max_tokens, requests.at(-1).reasoning], [0.3, 50, undefined]);
+    await sidebar.getByRole("button", {name: "Close"}).click();
+
+    // The step's settings can be changed in the editor, and only the ones its model takes are offered
+    await sidebar.getByRole("button", {name: /^Pair/}).click();
+    await sidebar.getByRole("button", {name: /^three/}).click();
+    assert.equal(await sidebar.getByLabel("Longest answer, in tokens").inputValue(), "50");
+    assert.equal(await sidebar.getByLabel("How hard it thinks").count(), 0);
+    await capture("step-settings");
+    await sidebar.getByLabel(/^Temperature/).fill("1.5");
+    await sidebar.getByLabel("All workflows").click();
+    await until(async () => (await agent()).workflows.list.find((item) => item.id === "pair").steps[2].options.temperature === 1.5, "saved setting");
     await goTo("Agent");
 });
 
@@ -711,6 +1026,20 @@ await test("gives websites no access to the app", async () => {
 
 if (uiErrors.length > 0) console.log("UI console errors:", uiErrors);
 if (process.env.E2E_LOG) console.log(appLog.join(""));
+await test("keeps cookies while the app is open", async () => {
+    await startOver();
+    await open("/cookie");
+    assert.equal((await active()).title, "Cookie: new");
+    await toolbar.getByLabel("Reload").click();
+    await until(async () => (await active()).title === "Cookie: returned", "the cookie to come back");
+    await callToolbar("groupTab", (await active()).id);
+    await toolbar.getByLabel("Group name").fill("Kept");
+    await toolbar.getByLabel("Group name").press("Enter");
+    await until(async () => (await browser()).groups[0]?.name === "Kept", "group");
+    // Long enough for the open tabs to be written down
+    await wait(600);
+});
+
 await test("quitting stops the model that's loaded", async () => {
     await sidebar.evaluate(() => window.nohands.call("downloadModel", ["tests/Tiny-GGUF/Tiny-Q4_K_M.gguf"]));
     const model = await until(async () => (await agent()).library.installed[0], "download", 30_000);
@@ -732,6 +1061,29 @@ await test("quitting stops the model that's loaded", async () => {
     });
     await until(() => appProcess.exitCode != null || appProcess.signalCode != null, "the app to quit");
     assert(!isRunning(), "llama.cpp was left running");
+});
+
+await test("brings back tabs, groups, cookies and cached files after a restart", async () => {
+    await until(() => appProcess.exitCode != null || appProcess.signalCode != null, "the app to quit");
+    const hits = cachedHits;
+    const second = await electron.launch(launchOptions);
+    const secondProcess = second.process();
+    try {
+        const bar = await until(() => second.context().pages()
+            .find((item) => item.url().endsWith("/dist/index.html")), "toolbar");
+        const state = await until(async () => {
+            const current = await bar.evaluate(() => window.nohands.call("getState", []));
+            return current.tabs.some((tab) => tab.title.startsWith("Cookie:") && !tab.isLoading) ? current : null;
+        }, "the tab to come back", 20_000);
+        const tab = state.tabs.find((item) => item.title.startsWith("Cookie:"));
+        assert.equal(tab.title, "Cookie: returned", "the cookie was lost");
+        assert.equal(state.groups.find((group) => group.id === tab.groupId)?.name, "Kept");
+        assert.equal(state.tabs.length, 1);
+        assert.equal(cachedHits, hits, "the cached file was fetched again");
+    } finally {
+        await Promise.race([second.close().catch(() => undefined), wait(3000)]);
+        secondProcess.kill("SIGKILL");
+    }
 });
 
 await Promise.race([app.close().catch(() => undefined), wait(3000)]);

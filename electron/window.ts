@@ -1,17 +1,23 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import {app, BaseWindow, dialog, net, safeStorage, session, WebContentsView} from "electron";
-import {type AttachedFile, type BrowserUiState, providerIds, type Result, type SidebarUiState, type SidebarApi, type ToolbarApi} from "../shared/types.ts";
+import {app, BaseWindow, dialog, Menu, type MenuItemConstructorOptions, net, safeStorage, session, WebContentsView} from "electron";
+import {
+    type AttachedFile, type BrowserUiState, type FindState, groupColors, providerIds, type Result, type SidebarUiState, type SidebarApi,
+    type ToolbarApi
+} from "../shared/types.ts";
 import {findProblem} from "../shared/workflow.ts";
 import {homeUrl, isWebUrl} from "./browser/address.ts";
 import {Bookmarks} from "./browser/bookmarks.ts";
+import {setupContextMenu} from "./browser/contextMenu.ts";
+import {Downloads} from "./browser/downloads.ts";
 import {setupPermissions} from "./browser/permissions.ts";
 import {type Tab, Tabs} from "./browser/tabs.ts";
+import {Chats, type Scope} from "./agent/chats.ts";
 import {AgentCursor} from "./agent/cursor.ts";
-import {AgentRunner} from "./agent/runner.ts";
 import {AgentSettings, type KeyVault} from "./agent/settings.ts";
 import {AgentPage} from "./agent/page.ts";
 import {registerUi} from "./ipc.ts";
+import {readJson, writeJson} from "./store.ts";
 import {LocalEngine} from "./models/engine.ts";
 import {Hub, type Probe} from "./models/hub.ts";
 import {ModelLibrary} from "./models/library.ts";
@@ -21,11 +27,15 @@ import {WorkflowStore} from "./workflows/store.ts";
 const tabsHeight = 40;
 const addressHeight = 46;
 const bookmarksHeight = 34;
+const dialogHeight = 46;
+const downloadsHeight = 38;
+const findHeight = 42;
 const sidebarWidth = 380;
 
 const maxFileCharacters = 150_000;
 const fetchFromApp = (url: string, options: RequestInit) => net.fetch(url, options);
 /** Tests use a stand-in for Hugging Face */
+const downloadsFolder = () => (!app.isPackaged && process.env["NOHANDS_DOWNLOADS"]) || app.getPath("downloads");
 const hubUrl = (!app.isPackaged && process.env["NOHANDS_HUB_URL"]) || "https://huggingface.co";
 
 const probe: Probe = (url, headers) => new Promise((resolve, reject) => {
@@ -79,13 +89,25 @@ export class BrowserWindow {
     private readonly sidebar: WebContentsView;
     private readonly cursor = new AgentCursor();
     private readonly bookmarks: Bookmarks;
+    private readonly downloads: Downloads;
+    private readonly webSession: Electron.Session;
+    private downloadsOpen = false;
+    private findState: FindState | null = null;
+    private findText = "";
     private readonly settings: AgentSettings;
-    private readonly agent: AgentRunner;
+    private readonly chats: Chats;
+    private readonly sessionPath: string;
     private readonly library: ModelLibrary;
     private readonly engine: LocalEngine;
     private readonly workflows: WorkflowStore;
     private readonly workflowRunner: WorkflowRunner;
     private agentTab: Tab | null = null;
+    private findTab: Tab | null = null;
+    /** The tabs that the running workflow's browsing steps may use */
+    private workflowScope: Scope | null = null;
+    private editingGroupId: string | null = null;
+    private shownDialog: Tab["dialog"] = null;
+    private saveTimer: NodeJS.Timeout | undefined;
     private isSidebarOpen = true;
     private focusAddressRequest = 0;
     private isClosed = false;
@@ -105,7 +127,16 @@ export class BrowserWindow {
         this.toolbar = this.createUiView();
         this.sidebar = this.createUiView();
         this.bookmarks = new Bookmarks(path.join(dataPath, "bookmarks.json"));
+        this.webSession = webSession;
+        this.downloads = new Downloads(webSession, downloadsFolder, () => {
+            // The list shows itself when something starts, and goes away with its last entry
+            const isRunning = this.downloads.list.some((file) => file.status === "running");
+            this.downloadsOpen = this.downloads.list.length > 0 && (this.downloadsOpen || isRunning);
+            this.layout();
+            this.sendState();
+        });
         this.tabs = new Tabs(webSession, openExternal);
+        this.tabs.on("created", (tab) => this.setupTab(tab));
 
         const modelsChanged = () => {
             this.settings.syncDownloaded();
@@ -120,10 +151,10 @@ export class BrowserWindow {
             isReady: () => this.engine.isInstalled,
             use: (model, signal, request) => this.engine.use(model, signal, request)
         }, () => this.sendState());
-        const agentBrowser = this.createAgentBrowser();
-        this.agent = new AgentRunner(this.settings, agentBrowser, () => this.sendState());
+        this.chats = new Chats(this.tabs, this.settings, this.createChatHost(), () => this.sendState());
+        this.sessionPath = path.join(dataPath, "session.json");
         this.workflows = new WorkflowStore(path.join(dataPath, "workflows.json"));
-        this.workflowRunner = new WorkflowRunner(this.settings, agentBrowser, () => this.captureActivePage(), () => this.sendState());
+        this.workflowRunner = new WorkflowRunner(this.settings, () => this.captureActivePage(), () => this.sendState());
 
         this.window.contentView.addChildView(this.toolbar);
         this.window.contentView.addChildView(this.sidebar);
@@ -131,15 +162,38 @@ export class BrowserWindow {
         registerUi(this.toolbar.webContents, this.createToolbarApi());
         registerUi(this.sidebar.webContents, this.createSidebarApi());
 
-        this.tabs.on("change", () => this.sendState());
-        this.tabs.on("layout", () => this.arrange());
+        this.tabs.on("change", () => {
+            this.chats.sync();
+            if (this.tabs.getGroup(this.editingGroupId) == null)
+                this.editingGroupId = null;
+
+            this.saveSession();
+            // A page's message takes a row of the toolbar, and is answered from the keyboard there
+            const dialog = this.tabs.active?.dialog ?? null;
+            if (dialog != null && dialog !== this.shownDialog)
+                this.toolbar.webContents.focus();
+
+            this.shownDialog = dialog;
+            this.layout();
+            this.sendState();
+        });
+        this.tabs.on("layout", () => {
+            // What was found belongs to the page that was on screen
+            if (this.findState != null && this.findTab !== this.tabs.active)
+                this.closeFind();
+
+            this.arrange();
+        });
         this.tabs.on("popup", (tab, opener) => {
-            this.agent.followPopup(tab, opener);
+            this.chats.followPopup(tab, opener);
+            if (this.workflowScope != null && this.workflowRunner.currentTab === opener)
+                this.chats.adopt(this.workflowScope, tab, opener);
+
             this.workflowRunner.followPopup(tab, opener);
         });
         this.tabs.on("closed", (tab) => {
             this.window.contentView.removeChildView(tab.view);
-            this.agent.tabClosed(tab);
+            this.chats.tabClosed(tab);
             this.workflowRunner.tabClosed(tab);
             if (this.agentTab === tab)
                 this.agentTab = null;
@@ -151,7 +205,9 @@ export class BrowserWindow {
         this.toolbar.webContents.loadURL(rendererUrl("index")).catch((error) => console.error("Could not load the toolbar", error));
         this.sidebar.webContents.loadURL(rendererUrl("sidebar")).catch((error) => console.error("Could not load the sidebar", error));
 
-        this.tabs.create(homeUrl);
+        if (!this.tabs.restore(readJson(this.sessionPath)))
+            this.tabs.create(homeUrl);
+
         this.library.load()
             .then(() => this.settings.load())
             .catch((error) => console.error("Could not load the agent settings", error));
@@ -203,6 +259,47 @@ export class BrowserWindow {
         this.sendState();
     }
 
+    public openFind() {
+        if (this.tabs.active == null)
+            return;
+
+        this.findTab = this.tabs.active;
+        this.findState = {matches: 0, current: 0, ...this.findState, focusRequest: (this.findState?.focusRequest ?? 0) + 1};
+        this.toolbar.webContents.focus();
+        this.layout();
+        this.sendState();
+    }
+
+    /** Removes cookies, cached files and everything else websites stored. Bookmarks, tabs and models stay */
+    public async clearBrowsingData() {
+        const {response} = await dialog.showMessageBox(this.window, {
+            type: "warning",
+            buttons: ["Clear", "Cancel"],
+            defaultId: 1,
+            cancelId: 1,
+            message: "Clear browsing data?",
+            detail: "This removes cookies, cached files and other data that websites stored. You'll be signed out of most sites."
+        });
+        if (response !== 0)
+            return;
+
+        try {
+            await this.webSession.clearStorageData();
+            await this.webSession.clearCache();
+        } catch (error) {
+            console.error("Could not clear the browsing data", error);
+        }
+    }
+
+    public groupActiveTab() {
+        if (this.tabs.active != null)
+            this.groupTab(this.tabs.active.id, null);
+    }
+
+    public reopenClosedTab() {
+        this.tabs.reopenClosed();
+    }
+
     public toggleSidebar() {
         this.isSidebarOpen = !this.isSidebarOpen;
         this.layout();
@@ -244,6 +341,32 @@ export class BrowserWindow {
             newTab: () => this.newTab(),
             closeTab: (tabId) => this.tabs.close(tabId),
             switchTab: (tabId) => this.tabs.activate(tabId),
+            moveTab: (tabId, targetId, side) => this.tabs.move(tabId, targetId, side === "after" ? "after" : "before"),
+            showTabMenu: (tabId) => this.showTabMenu(tabId),
+            showGroupMenu: (groupId) => this.showGroupMenu(groupId),
+            groupTab: (tabId, groupId) => this.groupTab(tabId, groupId ?? null),
+            ungroupTab: (tabId) => this.tabs.ungroup(tabId),
+            renameGroup: (groupId, name) => {
+                this.editingGroupId = null;
+                this.tabs.updateGroup(groupId, {name: String(name).trim()});
+                this.sendState();
+            },
+            setGroupColor: (groupId, color) => this.tabs.updateGroup(groupId, {color}),
+            toggleGroup: (groupId) => this.tabs.updateGroup(groupId, {collapsed: this.tabs.getGroup(groupId)?.collapsed !== true}),
+            removeGroup: (groupId) => this.tabs.removeGroup(groupId),
+            closeGroup: (groupId) => this.tabs.closeGroup(groupId),
+            reopenClosedTab: () => this.reopenClosedTab(),
+            find: (text, forward) => this.find(String(text), forward !== false),
+            closeFind: () => this.closeFind(),
+            toggleDownloads: () => {
+                this.downloadsOpen = !this.downloadsOpen && this.downloads.list.length > 0;
+                this.layout();
+                this.sendState();
+            },
+            showDownload: (id) => this.downloads.show(id),
+            cancelDownload: (id) => this.downloads.cancel(id),
+            clearDownloads: () => this.downloads.clear(),
+            answerDialog: (tabId, accept) => this.tabs.answerDialog(tabId, accept === true),
             navigate: (input) => {
                 if (typeof input !== "string")
                     return;
@@ -299,22 +422,30 @@ export class BrowserWindow {
             setCoordinates: known((provider, mode) => this.settings.setCoordinates(provider, mode === "grid1000" || mode === "pixels" ? mode : "auto")),
             setApproval: (mode) => this.settings.setApproval(mode === "every" ? mode : "risky"),
             send: (text) => {
-                if (!this.workflowRunner.isBusy)
-                    void this.agent.send(String(text));
+                const tab = this.tabs.active;
+                if (tab != null && !this.workflowRunner.isBusy && this.chats.busy == null)
+                    void this.chats.open(tab).send(String(text));
             },
-            stop: () => this.agent.stop(),
-            reset: () => this.agent.reset(),
-            respond: (requestId, answer) => this.agent.respond(requestId, String(answer)),
+            stop: () => this.chats.find(this.tabs.active)?.stop(),
+            reset: () => this.chats.reset(this.tabs.active),
+            respond: (requestId, answer) => this.chats.find(this.tabs.active)?.respond(requestId, String(answer)),
+            showBusyChat: () => {
+                const tab = this.chats.busyTab();
+                if (tab != null)
+                    this.tabs.activate(tab.id);
+            },
             openLink: (url) => this.openWebLink(url),
-            searchModels: (query, onlyVision) => this.library.search(String(query), onlyVision === true),
+            searchModels: (query, onlyVision, sort) => this.library.search(String(query), onlyVision === true, sort),
+            starModel: (repo, canSee, isStarred) => {
+                void this.library.star(String(repo), canSee === true, isStarred === true);
+            },
             listFiles: (repo) => this.library.listFiles(String(repo)),
             downloadModel: (id) => {
                 void this.library.download(String(id));
             },
             cancelDownload: (id) => this.library.cancel(id),
             removeModel: async (id) => {
-                if (this.engine.loadedModel === id)
-                    this.engine.stop();
+                this.engine.stop(id);
 
                 await this.library.remove(id);
             },
@@ -342,14 +473,19 @@ export class BrowserWindow {
         const workflow = this.workflows.get(id);
         if (workflow == null)
             return {ok: false, error: "That workflow doesn't exist any more."};
-        if (this.agent.isBusy || this.workflowRunner.isBusy)
+        if (this.chats.busy != null || this.workflowRunner.isBusy)
             return {ok: false, error: "Wait for the current task to finish, or stop it."};
 
         const problem = findProblem(workflow, this.settings.describe());
         if (problem != null)
             return {ok: false, error: problem};
 
-        void this.workflowRunner.run(workflow, text);
+        const scope = this.chats.createScope(this.tabs.active);
+        this.workflowScope = scope;
+        void this.workflowRunner.run(workflow, text, scope.browser).finally(() => {
+            if (this.workflowScope === scope)
+                this.workflowScope = null;
+        });
         return {ok: true, value: null};
     }
 
@@ -384,16 +520,52 @@ export class BrowserWindow {
         }
     }
 
-    private createAgentBrowser() {
+    /** What every tab gets: a right-click menu, and the count for find in page */
+    private setupTab(tab: Tab) {
+        const contents = tab.view.webContents;
+        setupContextMenu(contents, {
+            isAllowed: () => tab !== this.agentTab,
+            openInNewTab: (url) => this.tabs.create(url, {background: true, after: tab, groupId: tab.groupId}),
+            search: (text) => this.tabs.create(text, {after: tab, groupId: tab.groupId}),
+            popup: (menu) => menu.popup({window: this.window})
+        });
+        contents.on("found-in-page", (_event, result) => {
+            if (this.findState != null && this.findTab === tab && result.finalUpdate) {
+                this.findState = {...this.findState, matches: result.matches, current: result.activeMatchOrdinal};
+                this.sendState();
+            }
+        });
+    }
+
+    private find(text: string, forward: boolean) {
+        const tab = this.findTab;
+        if (this.findState == null || tab == null || tab.view.webContents.isDestroyed())
+            return;
+
+        if (text === "") {
+            tab.view.webContents.stopFindInPage("clearSelection");
+            this.findState = {...this.findState, matches: 0, current: 0};
+            this.sendState();
+        } else
+            tab.view.webContents.findInPage(text, {forward, findNext: text !== this.findText});
+
+        this.findText = text;
+    }
+
+    private closeFind() {
+        if (this.findTab != null && !this.findTab.view.webContents.isDestroyed())
+            this.findTab.view.webContents.stopFindInPage("clearSelection");
+
+        this.findState = null;
+        this.findTab = null;
+        this.findText = "";
+        this.layout();
+        this.sendState();
+    }
+
+    private createChatHost() {
         return {
-            listTabs: () => this.tabs.list.map((tab) => ({tab, title: tab.title, url: this.tabs.urlOf(tab)})),
-            activeTab: () => this.tabs.active,
-            openTab: (address: string) => this.tabs.create(address, {
-                background: this.agentTab != null && this.agentTab !== this.tabs.active
-            }),
-            closeTab: (tab: Tab) => this.tabs.close(tab.id),
-            navigate: (tab: Tab, address: string) => this.tabs.navigate(tab, address),
-            goBack: (tab: Tab) => this.tabs.goBack(tab),
+            opensInBackground: () => this.agentTab != null && this.agentTab !== this.tabs.active,
             setAgentTab: (tab: Tab | null) => {
                 const wasWatching = this.agentTab != null && this.agentTab === this.tabs.active;
                 this.agentTab = tab;
@@ -413,9 +585,95 @@ export class BrowserWindow {
         };
     }
 
+    private groupTab(tabId: string, groupId: string | null) {
+        const group = this.tabs.group([tabId], groupId);
+        // A new group asks for its name right away
+        if (group != null && groupId == null) {
+            this.editingGroupId = group.id;
+            this.toolbar.webContents.focus();
+            this.sendState();
+        }
+    }
+
+    private showTabMenu(tabId: string) {
+        const tab = this.tabs.get(tabId);
+        if (tab == null)
+            return;
+
+        const others = this.tabs.groups.filter((group) => group.id !== tab.groupId);
+        const template: MenuItemConstructorOptions[] = [
+            {label: "New Tab to the Right", click: () => this.tabs.create(homeUrl, {after: tab, groupId: tab.groupId})},
+            {label: "Reload", click: () => tab.view.webContents.reload()},
+            {label: "Duplicate", click: () => this.tabs.create(this.tabs.urlOf(tab), {after: tab, groupId: tab.groupId})},
+            {type: "separator"},
+            {label: "Add to New Group", click: () => this.groupTab(tab.id, null)},
+            ...(others.length === 0 ? [] : [{
+                label: "Add to Group",
+                submenu: others.map((group) => ({label: group.name || "Unnamed group", click: () => this.groupTab(tab.id, group.id)}))
+            }]),
+            ...(tab.groupId == null ? [] : [{label: "Remove from Group", click: () => this.tabs.ungroup(tab.id)}]),
+            {type: "separator"},
+            {label: "Close", click: () => this.tabs.close(tab.id)},
+            {
+                label: "Close Other Tabs",
+                enabled: this.tabs.list.length > 1,
+                click: () => {
+                    for (const other of this.tabs.list.filter((item) => item !== tab))
+                        this.tabs.close(other.id);
+                }
+            },
+            {label: "Reopen Closed Tab", enabled: this.tabs.canReopen, click: () => this.reopenClosedTab()}
+        ];
+        Menu.buildFromTemplate(template).popup({window: this.window});
+    }
+
+    private showGroupMenu(groupId: string) {
+        const group = this.tabs.getGroup(groupId);
+        if (group == null)
+            return;
+
+        const template: MenuItemConstructorOptions[] = [
+            {
+                label: "Rename",
+                click: () => {
+                    this.editingGroupId = group.id;
+                    this.toolbar.webContents.focus();
+                    this.sendState();
+                }
+            },
+            {
+                label: "Color",
+                submenu: groupColors.map((color) => ({
+                    label: color[0]!.toUpperCase() + color.slice(1),
+                    type: "radio" as const,
+                    checked: group.color === color,
+                    click: () => this.tabs.updateGroup(group.id, {color})
+                }))
+            },
+            {type: "separator"},
+            {label: "New Tab in Group", click: () => this.tabs.create(homeUrl, {groupId: group.id})},
+            {label: group.collapsed ? "Expand" : "Collapse", click: () => this.tabs.updateGroup(group.id, {collapsed: !group.collapsed})},
+            {type: "separator"},
+            {label: "Ungroup", click: () => this.tabs.removeGroup(group.id)},
+            {label: "Close Group", click: () => this.tabs.closeGroup(group.id)}
+        ];
+        Menu.buildFromTemplate(template).popup({window: this.window});
+    }
+
+    /** Remembers the open tabs and groups shortly after they change, to bring them back at the next start */
+    private saveSession() {
+        clearTimeout(this.saveTimer);
+        this.saveTimer = setTimeout(() => {
+            if (!this.isClosed)
+                writeJson(this.sessionPath, this.tabs.snapshot());
+        }, 400);
+    }
+
     private pageBounds() {
         const {width, height} = this.window.getContentBounds();
-        const top = tabsHeight + addressHeight + (this.bookmarks.list.length > 0 ? bookmarksHeight : 0);
+        const top = tabsHeight + addressHeight + (this.bookmarks.list.length > 0 ? bookmarksHeight : 0) +
+            (this.downloadsOpen ? downloadsHeight : 0) + (this.findState != null ? findHeight : 0) +
+            (this.tabs.active?.dialog != null ? dialogHeight : 0);
         const right = this.isSidebarOpen ? sidebarWidth : 0;
         return {x: 0, y: top, width: Math.max(1, width - right), height: Math.max(1, height - top)};
     }
@@ -466,18 +724,26 @@ export class BrowserWindow {
     private browserState(): BrowserUiState {
         return {
             tabs: this.tabs.list.map((tab) => this.tabs.describe(tab, tab === this.agentTab)),
+            groups: [...this.tabs.groups],
+            editingGroupId: this.editingGroupId,
             activeTabId: this.tabs.active?.id ?? null,
             bookmarks: [...this.bookmarks.list],
+            downloads: [...this.downloads.list],
+            downloadsOpen: this.downloadsOpen,
+            find: this.findState,
             sidebarOpen: this.isSidebarOpen,
             focusAddressRequest: this.focusAddressRequest
         };
     }
 
     private sidebarState(): SidebarUiState {
+        const active = this.tabs.active;
         return {
-            ...this.agent.describe(),
+            ...this.chats.describe(active),
+            attachment: this.chats.attachment(active),
+            busyElsewhere: this.chats.busy != null && this.chats.busy.runner !== this.chats.find(active) ? this.chats.describeBusy() : null,
             settings: this.settings.describe(),
-            library: {...this.library.describe(), hasEngine: this.engine.isInstalled, loadedModel: this.engine.loadedModel},
+            library: {...this.library.describe(), hasEngine: this.engine.isInstalled, loadedModels: this.engine.loadedModels},
             workflows: {list: this.workflows.list, run: this.workflowRunner.describe()}
         };
     }
@@ -500,7 +766,15 @@ export class BrowserWindow {
 
     private dispose() {
         this.isClosed = true;
-        this.agent.stop();
+        // Saved now, while the tabs are still there. Closing the last tab by hand leaves nothing to bring back
+        clearTimeout(this.saveTimer);
+        if (this.tabs.list.length > 0)
+            writeJson(this.sessionPath, this.tabs.snapshot());
+
+        this.downloads.cancelAll();
+        // Cookies are written to disk a little after they change. This makes sure the latest ones are there next time
+        this.webSession.cookies.flushStore().catch((error) => console.error("Could not save the cookies", error));
+        this.chats.stopAll();
         this.workflowRunner.stop();
         this.library.stopAll();
         this.engine.dispose();

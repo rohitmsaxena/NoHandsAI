@@ -4,6 +4,21 @@ import type {ProviderId, SettingsInfo} from "./types.ts";
 export const requestInput = "request";
 export const pageInput = "page";
 
+export const effortLevels = ["low", "medium", "high", "xhigh", "max"] as const;
+export type Effort = (typeof effortLevels)[number];
+
+/** How a step's model should work. Anything left out is the model's own default */
+export type ModelOptions = {
+    /** How much the model thinks before answering */
+    effort?: Effort,
+    /** The longest answer it may give, in tokens */
+    maxTokens?: number,
+    /** How varied its wording is, from 0 to 2 */
+    temperature?: number
+};
+
+export const maxAnswerTokens = 16_000;
+
 export type WorkflowStep = {
     id: string,
     name: string,
@@ -17,7 +32,8 @@ export type WorkflowStep = {
     /** Pause so the user can check and edit the result before later steps get it */
     review: boolean,
     /** Also mask emails, phone numbers, card numbers and similar in the result, without relying on the model */
-    mask: boolean
+    mask: boolean,
+    options: ModelOptions
 };
 
 export type Workflow = {
@@ -54,12 +70,52 @@ export function parseWorkflow(value: any, providers: readonly string[]): Workflo
             // A step can only use what comes before it
             inputs: [...new Set<string>(step.inputs)].filter((input) => earlier.has(input)),
             review: step.review === true,
-            mask: step.mask === true
+            mask: step.mask === true,
+            options: parseOptions(step.options)
         });
         earlier.add(step.id);
     }
 
     return {id: value.id, name: value.name, steps};
+}
+
+function parseOptions(value: any): ModelOptions {
+    const number = (given: unknown, min: number, max: number) => (
+        typeof given === "number" && Number.isFinite(given) ? Math.min(max, Math.max(min, given)) : undefined
+    );
+    const maxTokens = number(value?.maxTokens, 16, maxAnswerTokens);
+    const temperature = number(value?.temperature, 0, 2);
+
+    return {
+        ...(effortLevels.includes(value?.effort) ? {effort: value.effort as Effort} : {}),
+        ...(maxTokens == null ? {} : {maxTokens: Math.round(maxTokens)}),
+        ...(temperature == null ? {} : {temperature})
+    };
+}
+
+/** OpenAI's models that think before answering. They take an effort, and no temperature */
+export function isOpenAiReasoner(model: string) {
+    return /^(o\d|gpt-([5-9]|\d\d))/.test(model);
+}
+
+/** Which settings a model takes. The rest aren't offered, and aren't sent */
+export function supportedOptions(provider: ProviderId, model: string, settings: SettingsInfo): {efforts: Effort[], temperature: boolean} {
+    if (provider === "anthropic")
+        return {efforts: settings.providers.anthropic.efforts[model] ?? [], temperature: false};
+    if (provider === "openai" && isOpenAiReasoner(model))
+        return {efforts: ["low", "medium", "high"], temperature: false};
+
+    return {efforts: [], temperature: true};
+}
+
+/** A step's settings without the ones its model doesn't take */
+export function usableOptions(options: ModelOptions, provider: ProviderId, model: string, settings: SettingsInfo): ModelOptions {
+    const supported = supportedOptions(provider, model, settings);
+    return {
+        ...(options.effort != null && supported.efforts.includes(options.effort) ? {effort: options.effort} : {}),
+        ...(options.maxTokens == null ? {} : {maxTokens: options.maxTokens}),
+        ...(options.temperature != null && supported.temperature ? {temperature: options.temperature} : {})
+    };
 }
 
 /** What's missing before a workflow can run, or null when it's ready */

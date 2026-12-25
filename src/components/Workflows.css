@@ -45,3 +45,6 @@
 .stepOutput {margin-top: 8px; padding-top: 10px; border-top: 1px solid var(--line); line-height: 1.5}
 .review {display: grid; gap: 8px; justify-items: start; margin-top: 6px}
 .review p {margin: 0}
+
+.addKey {display: flex; flex-wrap: wrap; gap: 4px 10px; margin: -4px 0 0}
+.modelSettings label {display: grid; gap: 4px; margin-top: 8px}

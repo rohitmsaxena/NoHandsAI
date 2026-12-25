@@ -3,7 +3,8 @@ import {isPrivateHost} from "../browser/address.ts";
 import {
     type ApprovalMode, type ConnectOptions, type ConnectResult, type CoordinateMode, type ProviderId, providerIds, type SettingsInfo
 } from "../../shared/types.ts";
-import {createAnthropicClient, listAnthropicModels} from "./providers/anthropic.ts";
+import {type Effort, type ModelOptions, usableOptions} from "../../shared/workflow.ts";
+import {createAnthropicClient, listAnthropicEfforts, listAnthropicModels} from "./providers/anthropic.ts";
 import {createCompatibleClient, listCompatibleModels} from "./providers/compatible.ts";
 import {createOpenAiClient, listOpenAiModels} from "./providers/openai.ts";
 import type {Fetch, ModelClient} from "./providers/types.ts";
@@ -27,6 +28,7 @@ type Provider = {
     baseUrl: string,
     model: string,
     models: string[],
+    efforts: Record<string, Effort[]>,
     coordinates: CoordinateMode,
     connected: boolean
 };
@@ -66,7 +68,7 @@ export class AgentSettings {
         this.localModels = localModels;
         this.onChange = onChange;
         this.providers = Object.fromEntries(providerIds.map((id) => [id, {
-            apiKey: "", encryptedKey: null, baseUrl: defaultUrls[id], model: "", models: [], coordinates: "auto", connected: false
+            apiKey: "", encryptedKey: null, baseUrl: defaultUrls[id], model: "", models: [], efforts: {}, coordinates: "auto", connected: false
         }])) as unknown as Record<ProviderId, Provider>;
     }
 
@@ -93,9 +95,9 @@ export class AgentSettings {
             activeProvider: this.activeProvider,
             approval: this.approvalMode,
             providers: Object.fromEntries(providerIds.map((id) => {
-                const {apiKey, encryptedKey, connected, baseUrl, model, models, coordinates} = this.providers[id];
+                const {apiKey, encryptedKey, connected, baseUrl, model, models, efforts, coordinates} = this.providers[id];
                 return [id, {
-                    connected, baseUrl, model, models, coordinates, hasKey: apiKey !== "", keyIsSaved: apiKey === "" || encryptedKey != null
+                    connected, baseUrl, model, models, efforts, coordinates, hasKey: apiKey !== "", keyIsSaved: apiKey === "" || encryptedKey != null
                 }];
             })) as SettingsInfo["providers"]
         };
@@ -130,6 +132,7 @@ export class AgentSettings {
 
             provider.model = typeof from.model === "string" ? from.model : "";
             provider.models = Array.isArray(from.models) ? from.models.filter((model: unknown) => typeof model === "string") : [];
+            provider.efforts = from.efforts != null && typeof from.efforts === "object" ? from.efforts : {};
             provider.coordinates = ["pixels", "grid1000"].includes(from.coordinates) ? from.coordinates : "auto";
             provider.connected = from.connected === true && (provider.apiKey !== "" || (from.encryptedKey == null && from.hadKey !== true));
         }
@@ -170,11 +173,17 @@ export class AgentSettings {
             if (models.length === 0)
                 return {ok: false, error: "Connected, but no models are available there. Add one and try again."};
 
+            // Which settings each model takes. Without the answer, none are offered
+            const efforts = id === "anthropic"
+                ? await listAnthropicEfforts(this.fetch, url, key, AbortSignal.timeout(connectTimeout)).catch(() => ({}))
+                : {};
+
             Object.assign(provider, {
                 apiKey: key,
                 encryptedKey: key === "" ? null : await this.vault.encrypt(key),
                 baseUrl: url,
                 models,
+                efforts,
                 model: models.includes(provider.model)
                     ? provider.model
                     : models.find((model) => preferredModel[id]?.test(model)) ?? models[0]!,
@@ -217,7 +226,9 @@ export class AgentSettings {
         if (id === "downloaded")
             return;
 
-        Object.assign(this.providers[id], {apiKey: "", encryptedKey: null, connected: false, models: [], model: ""} satisfies Partial<Provider>);
+        Object.assign(this.providers[id], {
+            apiKey: "", encryptedKey: null, connected: false, models: [], efforts: {}, model: ""
+        } satisfies Partial<Provider>);
         if (this.activeProvider === id)
             this.activeProvider = providerIds.find((other) => this.providers[other].connected) ?? null;
 
@@ -254,8 +265,16 @@ export class AgentSettings {
         return this.activeProvider == null ? null : this.createClientFor(this.activeProvider, this.providers[this.activeProvider].model);
     }
 
-    /** A client for a specific model, or null when it isn't connected */
-    public createClientFor(id: ProviderId, model: string): ModelClient | null {
+    /** A client for a specific model, or null when it isn't connected. Settings the model doesn't take are left out */
+    public createClientFor(id: ProviderId, model: string, options: ModelOptions = {}): ModelClient | null {
+        const client = this.createPlainClient(id, model);
+        const usable = usableOptions(options, id, model, this.describe());
+        return client == null || Object.keys(usable).length === 0
+            ? client
+            : {reply: (request) => client.reply({...request, options: usable})};
+    }
+
+    private createPlainClient(id: ProviderId, model: string): ModelClient | null {
         const {apiKey, baseUrl, connected, models} = this.providers[id];
         if (!connected || !models.includes(model))
             return null;
@@ -278,8 +297,8 @@ export class AgentSettings {
             activeProvider: this.activeProvider,
             approval: this.approvalMode,
             providers: Object.fromEntries(providerIds.map((id) => {
-                const {encryptedKey, baseUrl, model, models, coordinates, connected, apiKey} = this.providers[id];
-                return [id, {encryptedKey, hadKey: apiKey !== "", baseUrl, model, models, coordinates, connected}];
+                const {encryptedKey, baseUrl, model, models, efforts, coordinates, connected, apiKey} = this.providers[id];
+                return [id, {encryptedKey, hadKey: apiKey !== "", baseUrl, model, models, efforts, coordinates, connected}];
             }))
         });
         this.onChange();

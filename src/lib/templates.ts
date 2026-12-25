@@ -18,7 +18,7 @@ function pickModel(settings: SettingsInfo, isPrivate: boolean): ModelChoice {
 export function newStep(settings: SettingsInfo, inputs: string[], details: Partial<WorkflowStep> = {}): WorkflowStep {
     const active = settings.activeProvider;
     return {
-        id: crypto.randomUUID(), name: "", kind: "read", instructions: "", inputs, review: false, mask: false,
+        id: crypto.randomUUID(), name: "", kind: "read", instructions: "", inputs, review: false, mask: false, options: {},
         ...(active == null ? none : {provider: active, model: settings.providers[active].model}),
         ...details
     };

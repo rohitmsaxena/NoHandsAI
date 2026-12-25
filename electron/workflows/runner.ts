@@ -1,5 +1,5 @@
 import {AgentRunner, type AgentBrowser, type AgentModel} from "../agent/runner.ts";
-import {pageInput, requestInput, type Workflow, type WorkflowStep} from "../../shared/workflow.ts";
+import {type ModelOptions, pageInput, requestInput, type Workflow, type WorkflowStep} from "../../shared/workflow.ts";
 import {maskPatterns} from "./mask.ts";
 import type {ModelClient} from "../agent/providers/types.ts";
 import type {Screenshot} from "../agent/page.ts";
@@ -8,7 +8,7 @@ import type {ApprovalMode, CoordinateMode, ProviderId, StepRun, WorkflowRun} fro
 
 /** The models that steps can use */
 export type StepModels = {
-    createClientFor(provider: ProviderId, model: string): ModelClient | null,
+    createClientFor(provider: ProviderId, model: string, options?: ModelOptions): ModelClient | null,
     coordinatesFor(provider: ProviderId, model: string): CoordinateMode,
     readonly approval: ApprovalMode
 };
@@ -21,7 +21,8 @@ class StepError extends Error {}
  */
 export class WorkflowRunner {
     private readonly models: StepModels;
-    private readonly browser: AgentBrowser;
+    /** The tabs this run's browsing steps may use */
+    private browser: AgentBrowser | null = null;
     private readonly capturePage: () => Promise<Screenshot>;
     private readonly onChange: () => void;
     private state: WorkflowRun | null = null;
@@ -31,9 +32,8 @@ export class WorkflowRunner {
     /** There's one mouse and keyboard, so browsing steps take turns */
     private browsing: Promise<unknown> = Promise.resolve();
 
-    public constructor(models: StepModels, browser: AgentBrowser, capturePage: () => Promise<Screenshot>, onChange: () => void) {
+    public constructor(models: StepModels, capturePage: () => Promise<Screenshot>, onChange: () => void) {
         this.models = models;
-        this.browser = browser;
         this.capturePage = capturePage;
         this.onChange = onChange;
     }
@@ -46,9 +46,16 @@ export class WorkflowRunner {
         return this.state;
     }
 
-    public async run(workflow: Workflow, request: string) {
+    public get currentTab() {
+        return this.agent?.currentTab ?? null;
+    }
+
+    /** Browsing steps are given only the tabs of the tab or group the workflow was started from */
+    public async run(workflow: Workflow, request: string, browser: AgentBrowser | null = null) {
         if (this.abort != null)
             return;
+
+        this.browser = browser;
 
         const abort = new AbortController();
         this.abort = abort;
@@ -152,7 +159,7 @@ export class WorkflowRunner {
 
     private async read(step: WorkflowStep, parts: Part[], image: Screenshot | null, signal: AbortSignal) {
         this.update(step.id, {status: "running"});
-        const client = this.models.createClientFor(step.provider!, step.model);
+        const client = this.models.createClientFor(step.provider!, step.model, step.options);
         if (client == null)
             throw new StepError("This step's model isn't connected.");
 
@@ -193,7 +200,7 @@ ${step.instructions}`,
 
             const {models} = this;
             const model: AgentModel = {
-                createClient: () => models.createClientFor(step.provider!, step.model),
+                createClient: () => models.createClientFor(step.provider!, step.model, step.options),
                 get coordinates() {
                     return models.coordinatesFor(step.provider!, step.model);
                 },
@@ -201,6 +208,9 @@ ${step.instructions}`,
                     return models.approval;
                 }
             };
+            if (this.browser == null)
+                throw new StepError("This step needs a browser tab.");
+
             const agent: AgentRunner = new AgentRunner(model, this.browser, () => {
                 const {items, pending} = agent.describe();
                 // The first message repeats the instructions and inputs, which are shown elsewhere

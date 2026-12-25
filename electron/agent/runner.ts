@@ -8,10 +8,12 @@ import type {AgentState, ApprovalMode, ChatItem, CoordinateMode, PendingRequest}
 
 /** What the agent needs from the browser window */
 export type AgentBrowser = {
-    /** The tabs in order, as the user sees them */
+    /** The tabs the agent may use, in the order the user sees them. Other open tabs aren't mentioned to the model */
     listTabs(): Array<{tab: Tab, title: string, url: string}>,
+    /** The tab to start in: the one on screen when the agent may use it, or else another of its tabs */
     activeTab(): Tab | null,
-    openTab(address: string): Tab,
+    /** Opens a tab next to the one it's working in */
+    openTab(address: string, from: Tab | null): Tab,
     closeTab(tab: Tab): void,
     navigate(tab: Tab, address: string): void,
     goBack(tab: Tab): void,
@@ -71,6 +73,11 @@ export class AgentRunner {
 
     public get isBusy() {
         return this.abort != null;
+    }
+
+    /** The tab the agent is in while it works */
+    public get currentTab() {
+        return this.tab;
     }
 
     /** Works on a request until it's done. Returns the final answer, or null when it stopped before that */
@@ -294,7 +301,7 @@ export class AgentRunner {
                 await this.settle(signal);
                 return {text: "Went back.", look: true};
             case "open_tab":
-                await this.enterTab(this.browser.openTab(values.string("address")));
+                await this.enterTab(this.browser.openTab(values.string("address"), this.tab));
                 await this.settle(signal);
                 return {text: "Opened a new tab.", look: true};
             case "switch_tab":
@@ -359,7 +366,7 @@ export class AgentRunner {
     private async enterPage() {
         if (this.page == null || this.tab == null) {
             const tab = this.browser.activeTab();
-            await this.enterTab(tab ?? this.browser.openTab("about:blank"));
+            await this.enterTab(tab ?? this.browser.openTab("about:blank", null));
         }
 
         return this.page!;
