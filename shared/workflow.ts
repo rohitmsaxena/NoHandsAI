@@ -33,8 +33,17 @@ export type WorkflowStep = {
     review: boolean,
     /** Also mask emails, phone numbers, card numbers and similar in the result, without relying on the model */
     mask: boolean,
-    options: ModelOptions
+    options: ModelOptions,
+    /**
+     * For an arrow from an earlier step to this one, when to follow it, in the user's words. The key is the earlier step.
+     * An arrow without a condition is always followed
+     */
+    conditions: Record<string, string>,
+    /** Where the step sits on the canvas */
+    position?: {x: number, y: number}
 };
+
+export const maxCondition = 1000;
 
 export type Workflow = {
     id: string,
@@ -71,7 +80,15 @@ export function parseWorkflow(value: any, providers: readonly string[]): Workflo
             inputs: [...new Set<string>(step.inputs)].filter((input) => earlier.has(input)),
             review: step.review === true,
             mask: step.mask === true,
-            options: parseOptions(step.options)
+            options: parseOptions(step.options),
+            // A condition belongs to an arrow from another step, so the others are dropped
+            conditions: Object.fromEntries(Object.entries(step.conditions != null && typeof step.conditions === "object" ? step.conditions : {})
+                .filter(([from, text]) => from !== requestInput && from !== pageInput && earlier.has(from) && step.inputs.includes(from) &&
+                    typeof text === "string" && text.trim() !== "")
+                .map(([from, text]) => [from, (text as string).slice(0, maxCondition)])),
+            ...(Number.isFinite(step.position?.x) && Number.isFinite(step.position?.y)
+                ? {position: {x: Math.max(0, Math.round(step.position.x)), y: Math.max(0, Math.round(step.position.y))}}
+                : {})
         });
         earlier.add(step.id);
     }
@@ -118,6 +135,29 @@ export function usableOptions(options: ModelOptions, provider: ProviderId, model
     };
 }
 
+/** Whether a value is the id of a step, and not the user's text or the page */
+export const isStepInput = (input: string) => input !== requestInput && input !== pageInput;
+
+/**
+ * Puts steps in an order where each comes after the steps its arrows come from, keeping the given order where it can.
+ * Returns null when the arrows go round in a circle.
+ */
+export function sortSteps(steps: WorkflowStep[]): WorkflowStep[] | null {
+    const sorted: WorkflowStep[] = [];
+    const left = [...steps];
+    const ids = new Set(steps.map((step) => step.id));
+
+    while (left.length > 0) {
+        const index = left.findIndex((step) => step.inputs.every((input) => !ids.has(input) || sorted.some((done) => done.id === input)));
+        if (index === -1)
+            return null;
+
+        sorted.push(...left.splice(index, 1));
+    }
+
+    return sorted;
+}
+
 /** What's missing before a workflow can run, or null when it's ready */
 export function findProblem(workflow: Workflow, settings: SettingsInfo) {
     for (const [index, step] of workflow.steps.entries()) {
@@ -127,7 +167,7 @@ export function findProblem(workflow: Workflow, settings: SettingsInfo) {
         if (step.instructions.trim() === "")
             return `Write instructions for “${name}”.`;
         if (step.inputs.length === 0 && step.kind === "read")
-            return `Pick what “${name}” gets.`;
+            return `Draw an arrow to “${name}”, so it gets something to work on.`;
     }
 
     return null;

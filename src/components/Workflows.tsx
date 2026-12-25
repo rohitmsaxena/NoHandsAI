@@ -2,10 +2,12 @@ import {useEffect, useRef, useState} from "react";
 import classNames from "classnames";
 import {newStep, templates} from "../lib/templates.ts";
 import {
-    type Effort, findProblem, leavesComputer, maxAnswerTokens, maxSteps, pageInput, requestInput, supportedOptions, type Workflow,
-    type WorkflowStep
+    type Effort, findProblem, isStepInput, leavesComputer, maxAnswerTokens, maxCondition, maxSteps, pageInput, requestInput, sortSteps,
+    supportedOptions, type Workflow, type WorkflowStep
 } from "../../shared/workflow.ts";
 import {type ProviderId, providerIds, type SettingsInfo, type SidebarApi, type SidebarUiState, type StepRun, type WorkflowRun} from "../../shared/types.ts";
+import {nextPosition, placeBelow} from "../lib/layout.ts";
+import {type Selection, WorkflowCanvas} from "./WorkflowCanvas.tsx";
 import {Icon} from "./Icon.tsx";
 import {Markdown} from "./Markdown.tsx";
 import {Message, Request} from "./Message.tsx";
@@ -26,6 +28,11 @@ const keyProviders = ["anthropic", "openai"] as const;
 export function Workflows({state, api, onOpenSettings}: {state: SidebarUiState, api: Api, onOpenSettings(provider?: ProviderId): void}) {
     const [draft, setDraft] = useState<Workflow | null>(null);
     const {run, list} = state.workflows;
+    const needsRoom = run != null || draft != null;
+
+    // The drawing needs more room than a chat, so the sidebar grows while a workflow is open
+    useEffect(() => void api.setWide(needsRoom), [needsRoom]);
+    useEffect(() => () => void api.setWide(false), []);
 
     if (run != null)
         return <RunView run={run} settings={state.settings} api={api} />;
@@ -61,7 +68,7 @@ function Editor({workflow: initial, settings, api, onClose, onAddKey}: {
     workflow: Workflow, settings: SettingsInfo, api: Api, onClose(): void, onAddKey(provider: ProviderId): void
 }) {
     const [workflow, setWorkflow] = useState(initial);
-    const [openStep, setOpenStep] = useState<string | null>(initial.steps[0]!.id);
+    const [selection, setSelection] = useState<Selection>({kind: "step", id: initial.steps[0]!.id});
     const [text, setText] = useState("");
     const [fileName, setFileName] = useState<string | null>(null);
     const [error, setError] = useState<string | null>(null);
@@ -89,24 +96,55 @@ function Editor({workflow: initial, settings, api, onClose, onAddKey}: {
     const changeStep = (id: string, values: Partial<WorkflowStep>) => (
         change({...workflow, steps: workflow.steps.map((step) => (step.id === id ? {...step, ...values} : step))})
     );
-    /** Steps can only use earlier ones, so moving or removing a step can end a connection */
-    const changeOrder = (steps: WorkflowStep[]) => change({
-        ...workflow,
-        steps: steps.map((step, index) => ({
-            ...step,
-            inputs: step.inputs.filter((input) => (
-                input === requestInput || input === pageInput || steps.slice(0, index).some((earlier) => earlier.id === input)
-            ))
-        }))
-    });
-    const move = (index: number, by: -1 | 1) => {
-        const steps = [...workflow.steps];
-        [steps[index], steps[index + by]] = [steps[index + by]!, steps[index]!];
-        changeOrder(steps);
+    const nameOf = (id: string) => inputName(id, workflow).replace(/^Result of /, "");
+
+    /** Draws an arrow. Steps are kept in an order where every arrow points forward, so an arrow can't close a circle */
+    const connect = (from: string, to: string) => {
+        const target = workflow.steps.find((step) => step.id === to);
+        if (target == null || target.inputs.includes(from))
+            return;
+        if (from === pageInput && target.kind === "browse")
+            return setError("A step that uses the browser looks at the page by itself, so it can't take the picture too.");
+
+        // A step that gets its first arrow from another step moves under that step
+        const position = isStepInput(from) && !target.inputs.some(isStepInput) ? placeBelow(workflow, from, to) : null;
+        const steps = sortSteps(workflow.steps.map((step) => (
+            step === target ? {...step, inputs: [...step.inputs, from], ...(position == null ? {} : {position})} : step
+        )));
+        if (steps == null)
+            return setError("That arrow would make a circle. A workflow goes forward only.");
+
+        change({...workflow, steps});
+        setSelection(isStepInput(from) ? {kind: "arrow", from, to} : selection);
+    };
+    const disconnect = (from: string, to: string) => {
+        change({
+            ...workflow,
+            steps: workflow.steps.map((step) => {
+                if (step.id !== to)
+                    return step;
+
+                const {[from]: _removed, ...conditions} = step.conditions;
+                return {...step, inputs: step.inputs.filter((input) => input !== from), conditions};
+            })
+        });
+        setSelection(null);
+    };
+    const removeStep = (id: string) => {
+        change({
+            ...workflow,
+            steps: workflow.steps.filter((step) => step.id !== id).map((step) => {
+                const {[id]: _removed, ...conditions} = step.conditions;
+                return {...step, inputs: step.inputs.filter((input) => input !== id), conditions};
+            })
+        });
+        setSelection(null);
     };
 
     const usesText = workflow.steps.some((step) => step.inputs.includes(requestInput));
     const problem = findProblem(workflow, settings);
+    const selectedStep = selection?.kind === "step" ? workflow.steps.find((step) => step.id === selection.id) : undefined;
+    const arrowTarget = selection?.kind === "arrow" ? workflow.steps.find((step) => step.id === selection.to && step.inputs.includes(selection.from)) : undefined;
 
     const start = async () => {
         await save();
@@ -127,75 +165,98 @@ function Editor({workflow: initial, settings, api, onClose, onAddKey}: {
     };
 
     return <>
-        <div className="workflows">
-            <div className="editorTop">
-                <button
-                    className="iconButton"
-                    title="All workflows"
-                    aria-label="All workflows"
-                    onClick={() => void save().then(onClose)}
-                >
-                    <Icon name="back" />
-                </button>
-                <input
-                    className="titleInput"
-                    value={workflow.name}
-                    aria-label="Workflow name"
-                    maxLength={200}
-                    onChange={(event) => change({...workflow, name: event.target.value})}
-                />
-                <button
-                    className="iconButton"
-                    title="Delete workflow"
-                    aria-label="Delete workflow"
-                    onClick={() => {
-                        if (!window.confirm(`Delete “${workflow.name}”?`))
-                            return;
-
-                        isDeleted.current = true;
-                        void api.removeWorkflow(workflow.id).then(onClose);
-                    }}
-                >
-                    <Icon name="trash" />
-                </button>
-            </div>
-
-            <ol className="steps">
-                {workflow.steps.map((step, index) => <li key={step.id}>
-                    <StepCard
-                        step={step}
-                        index={index}
-                        workflow={workflow}
-                        settings={settings}
-                        isOpen={openStep === step.id}
-                        onToggle={() => setOpenStep(openStep === step.id ? null : step.id)}
-                        onChange={(values) => changeStep(step.id, values)}
-                        onMove={(by) => move(index, by)}
-                        onRemove={() => changeOrder(workflow.steps.filter((other) => other !== step))}
-                        onAddKey={(provider) => void save().then(() => onAddKey(provider))}
-                    />
-                </li>)}
-            </ol>
+        <div className="editorTop designerTop">
+            <button
+                className="iconButton"
+                title="All workflows"
+                aria-label="All workflows"
+                onClick={() => void save().then(onClose)}
+            >
+                <Icon name="back" />
+            </button>
+            <input
+                className="titleInput"
+                value={workflow.name}
+                aria-label="Workflow name"
+                maxLength={200}
+                onChange={(event) => change({...workflow, name: event.target.value})}
+            />
             <button
                 className="secondary addStep"
                 disabled={workflow.steps.length >= maxSteps}
                 onClick={() => {
-                    const step = newStep(settings, [workflow.steps.at(-1)!.id]);
+                    const step = newStep(settings, [], {position: nextPosition(workflow)});
                     change({...workflow, steps: [...workflow.steps, step]});
-                    setOpenStep(step.id);
+                    setSelection({kind: "step", id: step.id});
                 }}
             >
                 <Icon name="plus" /> Add step
             </button>
+            <button
+                className="iconButton"
+                title="Delete workflow"
+                aria-label="Delete workflow"
+                onClick={() => {
+                    if (!window.confirm(`Delete “${workflow.name}”?`))
+                        return;
+
+                    isDeleted.current = true;
+                    void api.removeWorkflow(workflow.id).then(onClose);
+                }}
+            >
+                <Icon name="trash" />
+            </button>
+        </div>
+
+        <div className="designer">
+            <WorkflowCanvas
+                workflow={workflow}
+                settings={settings}
+                selection={selection}
+                onSelect={setSelection}
+                onMove={(id, position) => changeStep(id, {position})}
+                onConnect={connect}
+            />
+            <div className="inspector">
+                {selectedStep != null && <StepPanel
+                    key={selectedStep.id}
+                    step={selectedStep}
+                    index={workflow.steps.indexOf(selectedStep)}
+                    workflow={workflow}
+                    settings={settings}
+                    canRemove={workflow.steps.length > 1}
+                    onChange={(values) => changeStep(selectedStep.id, values)}
+                    onRemove={() => removeStep(selectedStep.id)}
+                    onDisconnect={(from) => disconnect(from, selectedStep.id)}
+                    onAddKey={(provider) => void save().then(() => onAddKey(provider))}
+                />}
+                {selection?.kind === "arrow" && arrowTarget != null && <ArrowPanel
+                    key={`${selection.from} ${selection.to}`}
+                    from={nameOf(selection.from)}
+                    to={nameOf(selection.to)}
+                    condition={arrowTarget.conditions[selection.from] ?? ""}
+                    canHaveCondition={isStepInput(selection.from)}
+                    onChange={(condition) => {
+                        const {[selection.from]: _old, ...others} = arrowTarget.conditions;
+                        changeStep(arrowTarget.id, {conditions: condition === "" ? others : {...others, [selection.from]: condition}});
+                    }}
+                    onRemove={() => disconnect(selection.from, selection.to)}
+                />}
+                {selectedStep == null && arrowTarget == null && <div className="quiet inspectorHelp">
+                    <p>Every box is a step with its own model. An arrow gives a step the result of the one before it.</p>
+                    <p>Drag a box to move it. Drag from the dot under a box to another box to draw an arrow.</p>
+                    <p>Click an arrow to say when it should be followed, such as “the customer asks for a refund”.</p>
+                </div>}
+            </div>
         </div>
 
         <div className="runBar">
             {usesText && <>
                 <textarea
                     value={text}
-                    rows={3}
+                    rows={2}
                     aria-label="Your text"
-                    placeholder="Your text for the first step"
+                    placeholder="Your text for the steps that get it"
                     maxLength={180_000}
                     onChange={(event) => {
                         setText(event.target.value);
@@ -211,6 +272,36 @@ function Editor({workflow: initial, settings, api, onClose, onAddKey}: {
             </div>
         </div>
     </>;
+}
+
+/** The condition on an arrow: when the step it points to should run */
+function ArrowPanel({from, to, condition, canHaveCondition, onChange, onRemove}: {
+    from: string, to: string, condition: string, canHaveCondition: boolean, onChange(condition: string): void, onRemove(): void
+}) {
+    return <section className="stepCard" aria-label={`Arrow from ${from} to ${to}`}>
+        <div className="stepHeader"><strong>From “{from}” to “{to}”</strong></div>
+        <div className="stepForm">
+            {canHaveCondition
+                ? <label>
+                    Follow this arrow when
+                    <textarea
+                        rows={4}
+                        value={condition}
+                        maxLength={maxCondition}
+                        placeholder="Leave empty to always follow it. Or say when, such as: the customer asks for a refund"
+                        onChange={(event) => onChange(event.target.value)}
+                    />
+                    <small>
+                        When “{from}” is done, its model checks its result against this. If it doesn't fit, “{to}” gets nothing from this
+                        arrow, and is left out when no other arrow leads to it.
+                    </small>
+                </label>
+                : <p className="quiet">“{to}” gets {from === "Your text" ? "your text" : "a picture of the open page"} from this arrow.</p>}
+            <div className="stepButtons">
+                <button className="secondary" onClick={onRemove}>Remove arrow</button>
+            </div>
+        </div>
+    </section>;
 }
 
 function inputName(input: string, workflow: Workflow) {
@@ -294,23 +385,19 @@ function ModelSettings({step, settings, onChange}: {
     </fieldset>;
 }
 
-function StepCard({step, index, workflow, settings, isOpen, onToggle, onChange, onMove, onRemove, onAddKey}: {
-    step: WorkflowStep, index: number, workflow: Workflow, settings: SettingsInfo, isOpen: boolean,
-    onToggle(): void, onChange(values: Partial<WorkflowStep>): void, onMove(by: -1 | 1): void, onRemove(): void,
-    onAddKey(provider: ProviderId): void
+/** Everything about one step: its model and settings, what it's told to do, and what its arrows bring it */
+function StepPanel({step, index, workflow, settings, canRemove, onChange, onRemove, onDisconnect, onAddKey}: {
+    step: WorkflowStep, index: number, workflow: Workflow, settings: SettingsInfo, canRemove: boolean,
+    onChange(values: Partial<WorkflowStep>): void, onRemove(): void, onDisconnect(from: string): void, onAddKey(provider: ProviderId): void
 }) {
     const label = step.name || `Step ${index + 1}`;
-    const choices = [requestInput, ...(step.kind === "read" ? [pageInput] : []), ...workflow.steps.slice(0, index).map((earlier) => earlier.id)];
     const isMissing = step.provider != null && !settings.providers[step.provider].models.includes(step.model);
 
-    return <section className={classNames("stepCard", isOpen && "open")} aria-label={label}>
-        <button className="stepHeader" aria-expanded={isOpen} onClick={onToggle}>
-            <strong>{label}</strong>
-            <small>{step.model === "" ? "No model yet" : step.model.split("/").at(-1)}</small>
-        </button>
+    return <section className="stepCard open" aria-label={label}>
+        <div className="stepHeader"><strong>{label}</strong></div>
         <Destination step={step} workflow={workflow} settings={settings} />
 
-        {isOpen && <div className="stepForm">
+        <div className="stepForm">
             <label>
                 Name
                 <input
@@ -370,16 +457,14 @@ function StepCard({step, index, workflow, settings, isOpen, onToggle, onChange, 
             </label>
             <fieldset>
                 <legend>What it gets</legend>
-                {choices.map((input) => <label key={input} className="check">
-                    <input
-                        type="checkbox"
-                        checked={step.inputs.includes(input)}
-                        onChange={(event) => onChange({
-                            inputs: event.target.checked ? [...step.inputs, input] : step.inputs.filter((other) => other !== input)
-                        })}
-                    />
-                    {inputName(input, workflow)}
-                </label>)}
+                {step.inputs.length === 0 && <p className="quiet">Nothing yet. Drag an arrow to this step from “Your text”, “The open page” or another step.</p>}
+                {step.inputs.map((input) => <div key={input} className="inputRow">
+                    <span>
+                        {inputName(input, workflow)}
+                        {step.conditions[input] != null && <small> when: {step.conditions[input]}</small>}
+                    </span>
+                    <button className="textButton" aria-label={`Remove ${inputName(input, workflow)}`} onClick={() => onDisconnect(input)}>Remove</button>
+                </div>)}
             </fieldset>
             <fieldset>
                 <legend>Afterwards</legend>
@@ -393,21 +478,11 @@ function StepCard({step, index, workflow, settings, isOpen, onToggle, onChange, 
                 </label>
             </fieldset>
             <div className="stepButtons">
-                <button className="iconButton" title="Move up" aria-label="Move up" disabled={index === 0} onClick={() => onMove(-1)}><Icon name="up" /></button>
-                <button
-                    className="iconButton"
-                    title="Move down"
-                    aria-label="Move down"
-                    disabled={index === workflow.steps.length - 1}
-                    onClick={() => onMove(1)}
-                >
-                    <Icon name="down" />
-                </button>
-                <button className="iconButton" title="Remove step" aria-label="Remove step" disabled={workflow.steps.length === 1} onClick={onRemove}>
+                <button className="iconButton" title="Remove step" aria-label="Remove step" disabled={!canRemove} onClick={onRemove}>
                     <Icon name="trash" />
                 </button>
             </div>
-        </div>}
+        </div>
     </section>;
 }
 
@@ -415,25 +490,30 @@ const runTitles: Record<WorkflowRun["status"], string> = {running: "Running", do
 
 function RunView({run, settings, api}: {run: WorkflowRun, settings: SettingsInfo, api: Api}) {
     const {workflow} = run;
+    const [selection, setSelection] = useState<Selection>(null);
 
     return <>
-        <div className="workflows">
-            <div className="editorTop">
-                <h2 className="runTitle">{workflow.name}<small>{runTitles[run.status]}</small></h2>
+        <div className="editorTop designerTop">
+            <h2 className="runTitle">{workflow.name}<small>{runTitles[run.status]}</small></h2>
+        </div>
+        <div className="designer">
+            <WorkflowCanvas workflow={workflow} settings={settings} selection={selection} onSelect={setSelection} run={run.steps} />
+            <div className="inspector">
+                <ol className="steps">
+                    {workflow.steps.map((step, index) => <li key={step.id}>
+                        <StepResult
+                            step={step}
+                            index={index}
+                            result={run.steps[index]!}
+                            workflow={workflow}
+                            settings={settings}
+                            api={api}
+                            isLast={index === workflow.steps.length - 1}
+                            isSelected={selection?.kind === "step" && selection.id === step.id}
+                        />
+                    </li>)}
+                </ol>
             </div>
-            <ol className="steps">
-                {workflow.steps.map((step, index) => <li key={step.id}>
-                    <StepResult
-                        step={step}
-                        index={index}
-                        result={run.steps[index]!}
-                        workflow={workflow}
-                        settings={settings}
-                        api={api}
-                        isLast={index === workflow.steps.length - 1}
-                    />
-                </li>)}
-            </ol>
         </div>
         <div className="runBar">
             <div className="formButtons">
@@ -445,18 +525,21 @@ function RunView({run, settings, api}: {run: WorkflowRun, settings: SettingsInfo
     </>;
 }
 
-function StepResult({step, index, result, workflow, settings, api, isLast}: {
-    step: WorkflowStep, index: number, result: StepRun, workflow: Workflow, settings: SettingsInfo, api: Api, isLast: boolean
+function StepResult({step, index, result, workflow, settings, api, isLast, isSelected}: {
+    step: WorkflowStep, index: number, result: StepRun, workflow: Workflow, settings: SettingsInfo, api: Api, isLast: boolean,
+    isSelected: boolean
 }) {
     const ref = useRef<HTMLElement>(null);
-    const [isOpen, setIsOpen] = useState(isLast);
+    const [isOpenByHand, setIsOpen] = useState(isLast);
+    // Picking a step on the drawing shows its result
+    const isOpen = isOpenByHand || isSelected;
     const isActive = result.status === "review" || result.pending != null;
     const label = step.name || `Step ${index + 1}`;
 
     useEffect(() => {
-        if (isActive)
+        if (isActive || isSelected)
             ref.current?.scrollIntoView({block: "nearest"});
-    }, [isActive]);
+    }, [isActive, isSelected]);
 
     return <section ref={ref} className={classNames("stepCard", isActive && "active")} aria-label={label}>
         <button className="stepHeader" aria-expanded={isOpen} disabled={result.status !== "done"} onClick={() => setIsOpen(!isOpen)}>
@@ -466,7 +549,7 @@ function StepResult({step, index, result, workflow, settings, api, isLast}: {
                 {result.status === "failed" && <Icon name="close" />}
             </span>
             <strong>{label}</strong>
-            <small>{{waiting: "Waiting", running: "Working", review: "Your turn", done: isOpen ? "Hide" : "Show", failed: "Failed", skipped: "Skipped"}[result.status]}</small>
+            <small>{{waiting: "Waiting", running: "Working", review: "Your turn", done: isOpen ? "Hide" : "Show", failed: "Failed", skipped: result.followed == null ? "Skipped" : "Not needed"}[result.status]}</small>
         </button>
         <Destination step={step} workflow={workflow} settings={settings} />
 

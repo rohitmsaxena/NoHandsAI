@@ -31,6 +31,7 @@ const dialogHeight = 46;
 const downloadsHeight = 38;
 const findHeight = 42;
 const sidebarWidth = 380;
+const wideSidebarWidth = 860;
 
 const maxFileCharacters = 150_000;
 const fetchFromApp = (url: string, options: RequestInit) => net.fetch(url, options);
@@ -109,6 +110,8 @@ export class BrowserWindow {
     private shownDialog: Tab["dialog"] = null;
     private saveTimer: NodeJS.Timeout | undefined;
     private isSidebarOpen = true;
+    /** The workflow drawing is open, which needs more room than a chat */
+    private isSidebarWide = false;
     private focusAddressRequest = 0;
     private isClosed = false;
     private sendScheduled = false;
@@ -422,6 +425,12 @@ export class BrowserWindow {
             setCoordinates: known((provider, mode) => this.settings.setCoordinates(provider, mode === "grid1000" || mode === "pixels" ? mode : "auto")),
             setApproval: (mode) => this.settings.setApproval(mode === "every" ? mode : "risky"),
             setTypingMistakes: (isOn) => this.settings.setTypingMistakes(isOn === true),
+            setWide: (isWide) => {
+                if (this.isSidebarWide !== (isWide === true)) {
+                    this.isSidebarWide = isWide === true;
+                    this.layout();
+                }
+            },
             send: (text) => {
                 const tab = this.tabs.active;
                 if (tab != null && !this.workflowRunner.isBusy && this.chats.busy == null)
@@ -675,7 +684,8 @@ export class BrowserWindow {
         const top = tabsHeight + addressHeight + (this.bookmarks.list.length > 0 ? bookmarksHeight : 0) +
             (this.downloadsOpen ? downloadsHeight : 0) + (this.findState != null ? findHeight : 0) +
             (this.tabs.active?.dialog != null ? dialogHeight : 0);
-        const right = this.isSidebarOpen ? sidebarWidth : 0;
+        const wide = Math.max(sidebarWidth, Math.min(wideSidebarWidth, Math.round(width * 0.58)));
+        const right = this.isSidebarOpen ? (this.isSidebarWide ? wide : sidebarWidth) : 0;
         return {x: 0, y: top, width: Math.max(1, width - right), height: Math.max(1, height - top)};
     }
 

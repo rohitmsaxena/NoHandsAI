@@ -202,7 +202,9 @@ export type StepRun = {
     text: string,
     /** What a browsing step did */
     items: ChatItem[],
-    pending: PendingRequest | null
+    pending: PendingRequest | null,
+    /** The steps that this one's arrows led to. Null until it's done */
+    followed: string[] | null
 };
 
 export type WorkflowRun = {
@@ -293,6 +295,8 @@ export type SidebarApi = {
     setCoordinates(provider: ProviderId, mode: CoordinateMode): void,
     setApproval(mode: ApprovalMode): void,
     setTypingMistakes(isOn: boolean): void,
+    /** Makes the sidebar wider, for the workflow drawing, or back to its usual width */
+    setWide(isWide: boolean): void,
     send(text: string): void,
     stop(): void,
     reset(): void,

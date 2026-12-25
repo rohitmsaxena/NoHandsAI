@@ -41,7 +41,11 @@ Several downloaded models stay in memory at once when they fit in 70% of the com
 
 ## Workflows
 
-A workflow is a chain of steps, each with its own model. For example:
+A workflow is a drawing of steps, each with its own model. Every step is a box, and an arrow gives a step the result of the one before it. Drag a box to move it, and drag from the dot under a box to another box to draw an arrow.
+
+An arrow can carry a condition, in your own words, such as "the customer asks for a refund". When a step is done, its own model checks its result against the conditions on its arrows, and only the arrows that fit are followed. A step that no arrow leads to is left out. An arrow without a condition is always followed. Arrows only go forward, so a workflow can fork and join but not loop.
+
+During a run the drawing shows how far each step is, and which arrows were followed. For example:
 
 - A model on your computer removes personal details, then Anthropic does the hard part.
 - Two models look for different things in the same text, and a third combines the results.

@@ -876,6 +876,10 @@ await test("runs a workflow that keeps personal details on this computer", async
     await capture("workflows");
     await sidebar.getByRole("button", {name: /Remove personal details first/}).click();
     await sidebar.getByText("Stays on this computer").waitFor();
+    // The box of a step whose data leaves the computer is marked, and picking it says what is sent where
+    const hostedStep = sidebar.locator(".node").filter({hasText: "Do the work"});
+    assert(await hostedStep.evaluate((element) => element.classList.contains("away")));
+    await hostedStep.click();
     await sidebar.getByText("Sent to your own server: Result of Remove personal details").waitFor();
     await sidebar.getByRole("textbox", {name: "Your text"}).fill("Zoë Quill (zoe@quill.example, 303-555-0142) wants a refund.");
     await capture("workflow-editor");
@@ -944,6 +948,93 @@ await test("runs steps side by side, with a downloaded model in one of them", as
     assert.match(hostedRequests[0], /Result of “facts”.*Risks found/);
     assert.deepEqual((await agent()).library.loadedModels, [model.id]);
     await sidebar.getByRole("button", {name: "Close"}).click();
+});
+
+await test("draws a workflow: boxes for models, arrows between them, and a condition on an arrow", async () => {
+    await goTo("Workflows");
+    await sidebar.getByRole("button", {name: /^Start empty/}).click();
+    const id = await until(async () => (await agent()).workflows.list.find((item) => item.name === "New workflow")?.id, "new workflow");
+    const saved = async () => (await agent()).workflows.list.find((item) => item.id === id);
+    const center = async (locator) => {
+        const box = await locator.boundingBox();
+        return {x: box.x + (box.width / 2), y: box.y + (box.height / 2)};
+    };
+    const dragTo = async (from, to) => {
+        const [start, end] = [await center(from), await center(to)];
+        await sidebar.mouse.move(start.x, start.y);
+        await sidebar.mouse.down();
+        await sidebar.mouse.move((start.x + end.x) / 2, (start.y + end.y) / 2, {steps: 5});
+        await sidebar.mouse.move(end.x, end.y, {steps: 5});
+        await sidebar.mouse.up();
+    };
+
+    // The sidebar makes room for the drawing
+    const wide = await until(async () => {
+        const width = await sidebar.evaluate(() => innerWidth);
+        return width > 600 ? width : null;
+    }, "a wider sidebar");
+    await sidebar.getByLabel("Name", {exact: true}).fill("Sort");
+    await sidebar.getByRole("button", {name: "Add step"}).click();
+    await sidebar.getByLabel("Name", {exact: true}).fill("Refund");
+    await sidebar.getByRole("button", {name: "Add step"}).click();
+    await sidebar.getByLabel("Name", {exact: true}).fill("Thanks");
+    const node = (name) => sidebar.locator(".node").filter({hasText: name});
+
+    // An arrow is drawn from the dot under a box to another box
+    await dragTo(sidebar.getByLabel("Draw an arrow from Sort"), node("Refund"));
+    await dragTo(sidebar.getByLabel("Draw an arrow from Sort"), node("Thanks"));
+    await until(async () => {
+        const {steps} = await saved();
+        return steps.filter((step) => step.inputs.includes(steps[0].id)).length === 2;
+    }, "two arrows");
+    await capture("workflow-canvas");
+
+    // The condition is written on the arrow
+    await sidebar.getByRole("button", {name: "Arrow from Sort to Refund: always"}).click();
+    await sidebar.getByLabel("Follow this arrow when").fill("The customer asks for money back");
+    await sidebar.getByRole("button", {name: "Arrow from Sort to Thanks: always"}).click();
+    await sidebar.getByLabel("Follow this arrow when").fill("The customer is happy");
+    await sidebar.getByRole("button", {name: "Arrow from Sort to Refund: The customer asks for money back"}).waitFor();
+    await until(async () => Object.values((await saved()).steps[1].conditions)[0] === "The customer asks for money back", "saved condition");
+
+    // An arrow can't close a circle, and a box can be moved
+    await dragTo(sidebar.getByLabel("Draw an arrow from Refund"), node("Sort"));
+    await sidebar.getByText(/would make a circle/).waitFor();
+    const before = await node("Thanks").boundingBox();
+    const grab = await center(node("Thanks"));
+    await sidebar.mouse.move(grab.x, grab.y);
+    await sidebar.mouse.down();
+    await sidebar.mouse.move(grab.x + 60, grab.y + 30, {steps: 6});
+    await sidebar.mouse.up();
+    const after = await node("Thanks").boundingBox();
+    assert(Math.abs(after.x - before.x - 60) < 6 && Math.abs(after.y - before.y - 30) < 6, `moved from ${before.x},${before.y} to ${after.x},${after.y}`);
+    await until(async () => (await saved()).steps[2].position != null, "saved position");
+
+    // Running it follows only the arrow whose condition fits, and the drawing shows which way it went
+    await sidebar.getByLabel("All workflows").click();
+    // The editor saves once more as it closes
+    await wait(700);
+    const steps = (await saved()).steps;
+    await sidebar.evaluate((json) => window.nohands.call("saveWorkflow", [json]), JSON.stringify({...(await saved()), steps: steps.map((step, index) => (
+        {...step, provider: "local", model: "test-vl", instructions: ["Say what the customer wants.", "Write the refund note.", "Write a thank-you."][index], inputs: index === 0 ? ["request"] : step.inputs}
+    ))}));
+    // The list on screen has to catch up with what was just saved behind its back
+    await wait(400);
+    await sidebar.getByRole("button", {name: /^New workflow/}).click();
+    plan = ["The customer wants a refund.", "1: yes\n2: no", "Refund approved."];
+    await sidebar.getByRole("textbox", {name: "Your text"}).fill("I want my money back");
+    await sidebar.getByRole("button", {name: "Run", exact: true}).click();
+    await sidebar.getByText("Finished").waitFor({timeout: 30_000});
+    const {run} = (await agent()).workflows;
+    assert.deepEqual(run.steps.map((step) => step.status), ["done", "done", "skipped"]);
+    assert.deepEqual(run.steps[0].followed, [steps[1].id]);
+    assert.match(JSON.stringify(requests.at(-2).messages), /1\. The customer asks for money back\\n2\. The customer is happy/);
+    assert(await node("Thanks").evaluate((element) => element.classList.contains("skipped")));
+    await capture("workflow-run-canvas");
+    await sidebar.getByRole("button", {name: "Close"}).click();
+    await sidebar.getByLabel("All workflows").click();
+    await until(async () => await sidebar.evaluate(() => innerWidth) < wide, "the sidebar to go back");
+    await sidebar.evaluate((workflowId) => window.nohands.call("removeWorkflow", [workflowId]), id);
 });
 
 await test("keeps the last edit when leaving, and doesn't bring back a deleted workflow", async () => {
