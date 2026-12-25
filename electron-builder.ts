@@ -7,6 +7,10 @@ const productName = "NoHandsAI";
 const executableName = "nohandsai";
 const appxIdentityName = "NoHandsAI.Browser";
 
+// Encrypted cookies need a key from the keychain, which macOS ties to the app's signature. Without a real one, every new build
+// counts as a different app: macOS holds back the key until the user answers a prompt, and no website loads until then
+const isSigned = process.platform !== "darwin" || process.env["CSC_LINK"] != null || process.env["CSC_NAME"] != null;
+
 /**
  * @see - https://www.electron.build/configuration/configuration
  */
@@ -42,7 +46,7 @@ export default {
         runAsNode: false,
         enableNodeOptionsEnvironmentVariable: false,
         enableNodeCliInspectArguments: false,
-        enableCookieEncryption: true,
+        enableCookieEncryption: isSigned,
         onlyLoadAppFromAsar: true,
         resetAdHocDarwinSignature: true
     },

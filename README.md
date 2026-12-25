@@ -76,6 +76,7 @@ While the agent is in a tab, dropdown menus open inside the page. They're normal
 - Screenshots go to the model you connect. Only a model on your own computer or server keeps them there. Ollama models with "cloud" in the name are hosted.
 - The agent is told not to type passwords, codes or card numbers. It asks you to do that in the page.
 - API keys are encrypted with the system keychain and never reach the sidebar or any website.
+- Mac builds without a signing certificate store cookies unencrypted, because macOS would otherwise block every new build with a keychain prompt. Set `CSC_NAME` or `CSC_LINK` to build a signed app with encrypted cookies.
 - Each website is asked about before it can use the camera, microphone, location, notifications or clipboard.
 
 ## Develop
