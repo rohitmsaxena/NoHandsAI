@@ -153,7 +153,7 @@ function toMessages(turn: Turn, writesJson: boolean): unknown[] {
     }
 
     // This API doesn't take images in tool results, so they follow in a user message
-    const images = turn.results.flatMap((result) => (result.image == null ? [] : [toImage(result.image)]));
+    const images = turn.results.flatMap((result) => [...result.frames ?? [], ...(result.image == null ? [] : [result.image])].map(toImage));
 
     if (writesJson)
         return [{

@@ -391,6 +391,20 @@ await test("types with slips that it notices and corrects, and ends with the exa
     console.log(`      ${deletes} of ${text.length} characters were mistyped and corrected`);
 });
 
+await test("tells the model when an action changed nothing, and lets it watch a page over time", async () => {
+    await open("/");
+    await ask("Press a key that does nothing", [["screenshot"], ["press_key", {keys: "Escape"}], ["press_key", {keys: "Escape"}], "Nothing happened."]);
+    const sent = JSON.stringify(requests.at(-1).messages);
+    assert.match(sent, /looks exactly the same as before/);
+    assert.match(sent, /stop repeating it/);
+
+    await ask("Watch", [["watch", {seconds: 1}], (messages) => {
+        const pictures = messages.at(-1).content.filter((part) => part.type === "image_url").length;
+        return `Saw ${pictures} pictures.`;
+    }]);
+    assert.equal((await agent()).items.at(-1).text, "Saw 4 pictures.");
+});
+
 await test("zooms in on the right place, and clicks correctly on an enlarged page", async () => {
     await open("/");
     const setZoom = (level) => app.evaluate(({webContents}, {url, level}) => {

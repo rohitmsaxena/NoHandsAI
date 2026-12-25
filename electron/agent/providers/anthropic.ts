@@ -84,7 +84,7 @@ function toMessage(turn: Turn, source: string) {
             "is_error": result.isError ?? false,
             content: [
                 {type: "text", text: result.text},
-                ...(result.image == null ? [] : [toImage(result.image)])
+                ...[...result.frames ?? [], ...(result.image == null ? [] : [result.image])].map(toImage)
             ]
         }))
     };

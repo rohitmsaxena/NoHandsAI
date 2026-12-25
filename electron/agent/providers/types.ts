@@ -13,6 +13,8 @@ export type ToolResult = {
     name: string,
     text: string,
     image?: Screenshot,
+    /** Earlier pictures of something that moves, oldest first. The image above is the latest */
+    frames?: Screenshot[],
     isError?: boolean
 };
 

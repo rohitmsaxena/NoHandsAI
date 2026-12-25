@@ -97,61 +97,96 @@ export type Keystroke = {
 };
 
 /**
- * The keys a person would press to type a text: one character at a time, at an uneven pace, with the odd slip onto a
- * neighboring key. A slip is noticed right away or a few letters later, deleted, and typed again, so the text ends up exact.
+ * The keys a person would press to type a text: one character at a time, at an uneven pace, with the odd slip. A slip is a
+ * neighboring key, two letters the wrong way round, a letter or space left out, or a letter typed twice. It's noticed right away
+ * or a few letters later, deleted back to where it went wrong, and typed again, so the text always ends up exact.
  */
 export function typingPlan(text: string, {mistakes = true, random = Math.random}: {mistakes?: boolean, random?: Random} = {}): Keystroke[] {
     const characters = splitCharacters(text);
     const keys: Keystroke[] = [];
     // People slow down and check what they type in short, exact things like codes, so those get no slips
     const slipRate = !mistakes || characters.length < 6 ? 0 : 0.035;
+    const isLetter = (character: string | undefined) => character != null && /^\p{L}$/u.test(character);
+    const type = (index: number, delay = typingDelay(characters[index - 1], characters.length, random)) => (
+        keys.push({key: characters[index]!, delay})
+    );
 
     for (let index = 0; index < characters.length; index++) {
         const character = characters[index]!;
-        const delay = typingDelay(characters[index - 1], characters.length, random);
-        const near = neighbors[character.toLowerCase()];
-
-        if (near == null || random() >= slipRate) {
-            keys.push({key: character, delay});
+        const next = characters[index + 1];
+        if ((!isLetter(character) && character !== " ") || random() >= slipRate) {
+            type(index);
             continue;
         }
 
-        const wrong = near[Math.floor(random() * near.length)]!;
-        // Sometimes a few more letters go by before the slip is noticed. Never past the end of the word
-        const wanted = random() < 0.35 ? 1 + Math.floor(random() * 2) : 0;
+        // What goes wrong, and how many characters of the text it stands in for
+        const near = neighbors[character.toLowerCase()];
+        const kind = random();
+        let wrong: string[] | null = null;
+        let replaced = 1;
+        if (kind < 0.5 && near != null) {
+            const key = near[Math.floor(random() * near.length)]!;
+            wrong = [character === character.toLowerCase() ? key : key.toUpperCase()];
+        } else if (kind < 0.7 && isLetter(character) && isLetter(next) && next !== character) {
+            wrong = [next!, character];
+            replaced = 2;
+        } else if (kind < 0.9 && next != null && next !== "\n")
+            wrong = [];
+        else if (isLetter(character))
+            wrong = [character, character];
+
+        if (wrong == null) {
+            type(index);
+            continue;
+        }
+
+        // A few more characters often go by before the slip is noticed. A missing one only shows once the next is there
+        const after = index + replaced;
+        const wanted = wrong.length === 0 ? 1 + Math.floor(random() * 3) : random() < 0.35 ? 1 + Math.floor(random() * 2) : 0;
         let carried = 0;
-        while (carried < wanted && /\p{L}/u.test(characters[index + 1 + carried] ?? ""))
+        while (carried < wanted && after + carried < characters.length && characters[after + carried] !== "\n")
             carried++;
 
-        keys.push({key: character === character.toLowerCase() ? wrong : wrong.toUpperCase(), delay});
-        for (let offset = 1; offset <= carried; offset++)
-            keys.push({key: characters[index + offset]!, delay: typingDelay(characters[index + offset - 1], characters.length, random)});
+        for (const [position, key] of wrong.entries())
+            keys.push({key, delay: typingDelay(position === 0 ? characters[index - 1] : wrong[position - 1], characters.length, random)});
+        for (let offset = 0; offset < carried; offset++)
+            type(after + offset);
 
-        // The pause of noticing, then quick deletes, a breath, and the right letters
-        for (let count = 0; count <= carried; count++)
+        // The pause of noticing, quick deletes back to where it went wrong, a breath, and the right characters
+        const deletes = wrong.length + carried;
+        for (let count = 0; count < deletes; count++)
             keys.push({key: "Backspace", delay: count === 0 ? between(random, 220, 520) : between(random, 70, 130)});
+        for (let offset = 0; offset < replaced + carried; offset++)
+            type(index + offset, offset === 0 ? between(random, 140, 300) : undefined);
 
-        keys.push({key: character, delay: between(random, 140, 300)});
-        for (let offset = 1; offset <= carried; offset++)
-            keys.push({key: characters[index + offset]!, delay: typingDelay(characters[index + offset - 1], characters.length, random)});
-
-        index += carried;
+        index += replaced + carried - 1;
     }
 
     return keys;
 }
 
-/** Splits a scroll into wheel ticks that slow down towards the end */
+/**
+ * Splits a scroll into wheel ticks that slow down towards the end. A long scroll sometimes goes a little too far and comes back,
+ * as a hand does on a wheel or trackpad. The ticks always add up to the distance that was asked for.
+ */
 export function scrollTicks(distance: number, random: Random = Math.random): Array<{delta: number, delay: number}> {
     const count = Math.max(1, Math.round(Math.abs(distance) / 60));
     let sent = 0;
 
-    return Array.from({length: count}, (_, index) => {
+    const ticks = Array.from({length: count}, (_, index) => {
         const target = Math.round(distance * ((index + 1) / count));
         const delta = target - sent;
         sent = target;
         return {delta, delay: between(random, 18, 34) + ((index / count) * 35)};
     });
+
+    if (Math.abs(distance) > 300 && random() < 0.25) {
+        const extra = Math.round(between(random, 25, 70)) * Math.sign(distance);
+        // Each pause comes after its tick: a moment past the place, then back
+        ticks.push({delta: extra, delay: between(random, 260, 520)}, {delta: -extra, delay: between(random, 30, 60)});
+    }
+
+    return ticks;
 }
 
 /** Waits, or rejects as soon as the signal aborts */

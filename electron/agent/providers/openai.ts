@@ -89,7 +89,7 @@ function toItems(turn: Turn, source: string): unknown[] {
         "call_id": result.callId,
         output: [
             {type: "input_text", text: result.text},
-            ...(result.image == null ? [] : [toImage(result.image)])
+            ...[...result.frames ?? [], ...(result.image == null ? [] : [result.image])].map(toImage)
         ]
     }));
 }

@@ -69,7 +69,10 @@ export function Settings({settings, api, open, onConnected}: {
             />
             <span>
                 With the slips a person makes
-                <small>Now and then it hits a neighboring key, notices, and corrects it. What ends up in the page is exact either way.</small>
+                <small>
+                    Now and then it hits a wrong key, swaps two letters or leaves one out, notices, and corrects it. The page ends up
+                    with the exact text either way. Passwords and codes are always typed without slips.
+                </small>
             </span>
         </label>
     </div>;

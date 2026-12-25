@@ -1,6 +1,7 @@
 import {expect, it} from "vitest";
 import {mousePath, scrollTicks, sleep, splitCharacters, typingDelay, typingPlan} from "../electron/agent/human.ts";
 import {keyForCharacter, macEditingCommand, parseKeys} from "../electron/agent/keys.ts";
+import {looksTheSame} from "../electron/agent/page.ts";
 
 it("moves the mouse smoothly and ends exactly on the target", () => {
     for (let run = 0; run < 200; run++) {
@@ -132,4 +133,49 @@ it("sometimes reaches past a far target and settles back on it", () => {
 
     expect(overshoots).toBeGreaterThan(40);
     expect(overshoots).toBeLessThan(180);
+});
+
+/** Random numbers from a list, then a steady 0.5, which never starts a slip */
+const scripted = (...values: number[]) => () => values.shift() ?? 0.5;
+
+it("leaves out a letter, types on, then deletes back to it and starts again", () => {
+    // A slip at the first letter, of the kind that leaves it out, noticed three characters later
+    const keys = typingPlan("This is a cat", {random: scripted(0, 0.8, 0.99)}).map(({key}) => key);
+    expect(keys.slice(0, 10)).toEqual(["h", "i", "s", "Backspace", "Backspace", "Backspace", "T", "h", "i", "s"]);
+    expect(typed(keys.map((key) => ({key})))).toBe("This is a cat");
+});
+
+it("swaps two letters, or doubles one, and puts it right", () => {
+    const swapped = typingPlan("planet earth", {random: scripted(0, 0.6, 0.9)}).map(({key}) => key);
+    expect(swapped.slice(0, 6)).toEqual(["l", "p", "Backspace", "Backspace", "p", "l"]);
+    const doubled = typingPlan("planet earth", {random: scripted(0, 0.95, 0.9)}).map(({key}) => key);
+    expect(doubled.slice(0, 5)).toEqual(["p", "p", "Backspace", "Backspace", "p"]);
+});
+
+it("sometimes scrolls a little too far and comes back to the same place", () => {
+    let overshoots = 0;
+    for (let run = 0; run < 300; run++) {
+        const ticks = scrollTicks(900);
+        expect(ticks.reduce((total, tick) => total + tick.delta, 0)).toBe(900);
+        if (ticks.some((tick) => tick.delta < 0))
+            overshoots++;
+    }
+
+    expect(overshoots).toBeGreaterThan(30);
+    expect(overshoots).toBeLessThan(150);
+    expect(scrollTicks(200).every((tick) => tick.delta > 0)).toBe(true);
+});
+
+it("tells a page that changed from one that only blinked", () => {
+    const page = Buffer.alloc(4000, 200);
+    const blink = Buffer.from(page);
+    blink.fill(0, 100, 104);
+    const moved = Buffer.from(page);
+    moved.fill(0, 0, 400);
+
+    expect(looksTheSame(page, Buffer.from(page))).toBe(true);
+    expect(looksTheSame(page, blink)).toBe(true);
+    expect(looksTheSame(page, moved)).toBe(false);
+    expect(looksTheSame(page, undefined)).toBe(false);
+    expect(looksTheSame(page, Buffer.alloc(10))).toBe(false);
 });
