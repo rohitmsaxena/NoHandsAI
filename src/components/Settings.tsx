@@ -17,6 +17,7 @@ const descriptions: Record<ProviderId, Description> = {
         keyPage: "https://platform.openai.com/api-keys"
     },
     downloaded: {name: "Downloaded models", hint: "Get models under Models. They run inside the app.", needsUrl: false, key: "none"},
+    trained: {name: "Trained by you", hint: "Models you improved with your examples, under Teach.", needsUrl: false, key: "none"},
     local: {
         name: "On this computer", needsUrl: true, key: "none",
         hint: "Models from Ollama, LM Studio or llama.cpp's server. The agent needs one that can see images."
@@ -143,11 +144,11 @@ function ProviderForm({id, provider, isActive, api, onConnected}: {
             This computer has no secure storage, so the key is forgotten when you quit.
         </p>}
         <div className="formButtons">
-            {id !== "downloaded" && <button className="primary" disabled={isConnecting}>
+            {id !== "downloaded" && id !== "trained" && <button className="primary" disabled={isConnecting}>
                 {isConnecting ? "Connecting…" : provider.connected ? "Reconnect" : "Connect"}
             </button>}
             {provider.connected && !isActive && <button type="button" className="secondary" onClick={() => void api.selectProvider(id)}>Use this</button>}
-            {provider.connected && id !== "downloaded" && <button type="button" className="secondary" onClick={() => void api.disconnect(id)}>Disconnect</button>}
+            {provider.connected && id !== "downloaded" && id !== "trained" && <button type="button" className="secondary" onClick={() => void api.disconnect(id)}>Disconnect</button>}
         </div>
     </form>;
 }

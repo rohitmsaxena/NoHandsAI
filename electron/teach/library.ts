@@ -49,7 +49,7 @@ export class TeachLibrary {
             }));
     }
 
-    public describe(): TeachInfo {
+    public describe(): Omit<TeachInfo, "training"> {
         return {
             skills: this.skills,
             documents: this.documents.map(({id, name, size, passages}) => ({id, name, size, passages})),
@@ -144,6 +144,10 @@ export class TeachLibrary {
             prompt: example.prompt.slice(0, maxExampleCharacters), answer: example.answer.slice(0, maxExampleCharacters)
         }].slice(-maxExamples);
         this.saveExamples();
+    }
+
+    public get allExamples(): readonly Example[] {
+        return this.examples;
     }
 
     public removeExample(id: string) {

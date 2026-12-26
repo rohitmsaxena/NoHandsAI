@@ -1,5 +1,5 @@
 import {useState} from "react";
-import {type Example, maxSkillText, type Skill, type TeachInfo} from "../../shared/teach.ts";
+import {type AddOn, type Example, maxSkillText, minExamplesToTrain, type Skill, type TeachInfo} from "../../shared/teach.ts";
 import {formatSize, type Remote} from "../lib/ui.ts";
 import {Icon} from "./Icon.tsx";
 import "./Models.css";
@@ -22,6 +22,7 @@ export function Teach({teach, api}: {teach: TeachInfo, api: Api}) {
         <Skills skills={teach.skills} api={api} />
         <Documents teach={teach} api={api} />
         <Examples teach={teach} api={api} />
+        <Training teach={teach} api={api} />
     </div>;
 }
 
@@ -178,5 +179,99 @@ function ExampleRow({example, api}: {example: Example, api: Api}) {
         <button className="iconButton" title="Delete" aria-label="Delete example" onClick={() => void api.removeExample(example.id)}>
             <Icon name="trash" />
         </button>
+    </div>;
+}
+
+/**
+ * Trains a small add-on for a model from the saved examples. The model's own files stay as they are, and the add-on can be
+ * switched off or deleted.
+ */
+function Training({teach, api}: {teach: TeachInfo, api: Api}) {
+    const {training, examples} = teach;
+    const [error, setError] = useState<string | null>(null);
+    const isBusy = training.status === "training" || training.status === "comparing";
+    const missing = minExamplesToTrain - examples.length;
+
+    return <section aria-label="Training">
+        <h2>Training</h2>
+        <p className="quiet">
+            Skills, documents and examples change what the model is told. Training goes further: it makes a small add-on that changes how
+            the model itself answers, learned from your examples. The model's files aren't touched, and you can switch the add-on off.
+        </p>
+        {!training.supported && <p className="quiet">Training needs a Mac with Apple silicon.</p>}
+        {training.supported && training.setup !== "ready" && <>
+            <p className="quiet">It runs on Apple's MLX tools, which have to be installed once. That's a download of about 1 GB.</p>
+            {training.error != null && <p className="formError" role="alert">{training.error}</p>}
+            <button className="secondary addStep" disabled={training.setup === "installing"} onClick={() => void api.setUpTraining()}>
+                {training.setup === "installing" ? <><span className="spinner" /> Installing…</> : "Set up training"}
+            </button>
+        </>}
+        {training.supported && training.setup === "ready" && <>
+            <label className="trainModel">
+                Model to train, in the form MLX reads
+                <input
+                    key={training.baseModel}
+                    defaultValue={training.baseModel}
+                    spellCheck={false}
+                    placeholder="mlx-community/Qwen3-VL-2B-Instruct-8bit"
+                    disabled={isBusy}
+                    onBlur={(event) => event.target.value !== training.baseModel && void api.setTrainingModel(event.target.value)}
+                />
+                <small>This is a separate download from the model under Models, and happens the first time you train.</small>
+            </label>
+            {isBusy && <div className="trainProgress">
+                <progress value={training.progress} />
+                <small>{training.status === "training" ? "Learning from your examples" : "Comparing answers before and after"}</small>
+            </div>}
+            {(error ?? training.error) != null && !isBusy && <p className="formError" role="alert">{error ?? training.error}</p>}
+            {missing > 0 && <p className="quiet">
+                Save {missing} more {missing === 1 ? "example" : "examples"} first. Training needs at least {minExamplesToTrain}, and more is better.
+            </p>}
+            {isBusy && <button className="secondary addStep" onClick={() => void api.stopTraining()}>Stop</button>}
+            {!isBusy && <button
+                className="primary trainButton"
+                disabled={missing > 0}
+                onClick={() => void api.startTraining().then((result) => setError(result.ok ? null : result.error))}
+            >
+                Improve this model
+            </button>}
+        </>}
+        {training.addOns.toReversed().map((addOn) => <AddOnCard key={addOn.id} addOn={addOn} api={api} />)}
+    </section>;
+}
+
+function AddOnCard({addOn, api}: {addOn: AddOn, api: Api}) {
+    return <div className="addOn">
+        <div className="addOnTop">
+            <div className="modelName">
+                <span>{addOn.id}</span>
+                <small>
+                    Learned from {addOn.examples} examples. On the answers held back, it gets {Math.round(addOn.accuracy * 100)}% of the
+                    words right.
+                </small>
+            </div>
+            <button className="iconButton" title="Delete" aria-label={`Delete ${addOn.id}`} onClick={() => void api.removeAddOn(addOn.id)}>
+                <Icon name="trash" />
+            </button>
+        </div>
+        <label className="check">
+            <input type="checkbox" checked={addOn.enabled} onChange={(event) => void api.setAddOnEnabled(addOn.id, event.target.checked)} />
+            Offer it as a model, under “Trained by you”
+        </label>
+        {addOn.comparisons.length > 0 && <details className="exampleGroup">
+            <summary>Before and after, on questions it didn't learn from</summary>
+            {addOn.comparisons.map((comparison, index) => <div key={index} className="exampleRow">
+                <div>
+                    <small>Asked</small>
+                    <p>{comparison.prompt.length > 220 ? `${comparison.prompt.slice(0, 219)}…` : comparison.prompt}</p>
+                    <small>Before</small>
+                    <p>{comparison.before || "(no answer)"}</p>
+                    <small>After</small>
+                    <p>{comparison.after || "(no answer)"}</p>
+                    <small>What you wanted</small>
+                    <p>{comparison.wanted}</p>
+                </div>
+            </div>)}
+        </details>}
     </div>;
 }

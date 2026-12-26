@@ -21,6 +21,7 @@ import {registerUi} from "./ipc.ts";
 import {readJson, writeJson} from "./store.ts";
 import {LocalEngine} from "./models/engine.ts";
 import {formatExamples, formatPassages, TeachLibrary} from "./teach/library.ts";
+import {Trainer} from "./teach/trainer.ts";
 import {Hub, type Probe} from "./models/hub.ts";
 import {ModelLibrary} from "./models/library.ts";
 import {WorkflowRunner} from "./workflows/runner.ts";
@@ -100,6 +101,7 @@ export class BrowserWindow {
     private readonly settings: AgentSettings;
     private readonly chats: Chats;
     private readonly teach: TeachLibrary;
+    private readonly trainer: Trainer;
     private readonly sessionPath: string;
     private readonly library: ModelLibrary;
     private readonly engine: LocalEngine;
@@ -152,11 +154,21 @@ export class BrowserWindow {
             path.join(dataPath, "models"), fetchFromApp, vault, modelsChanged, (getToken) => new Hub(hubUrl, fetchFromApp, probe, getToken)
         );
         this.engine = new LocalEngine((id) => this.library.locate(id), fetchFromApp, modelsChanged);
+        // The model to train is the MLX form of a downloaded one, which the MLX community publishes under a matching name
+        const guessTrainable = () => {
+            const name = this.library.installed[0]?.id.split("/")[1]?.replace(/-GGUF$/i, "");
+            return name == null ? "" : `mlx-community/${name}-8bit`;
+        };
+        this.trainer = new Trainer(path.join(dataPath, "training"), fetchFromApp, guessTrainable, modelsChanged);
         this.settings = new AgentSettings(path.join(dataPath, "agent-settings.json"), vault, fetchFromApp, {
             list: () => this.library.installed.map((model) => model.id),
             isReady: () => this.engine.isInstalled,
             use: (model, signal, request) => this.engine.use(model, signal, request)
-        }, () => this.sendState());
+        }, () => this.sendState(), {
+            list: () => this.trainer.list(),
+            isReady: () => true,
+            use: (model, signal, request) => this.trainer.use(model, signal, request)
+        });
         this.teach = new TeachLibrary(path.join(dataPath, "teach"), () => this.sendState());
         const {settings, teach} = this;
         // The agent in the chat works by the skills the user turned on for it
@@ -461,6 +473,17 @@ export class BrowserWindow {
             removeExample: (id) => this.teach.removeExample(id),
             setUseExamples: (isOn) => this.teach.setUseExamples(isOn === true),
             exportExamples: () => this.exportExamples(),
+            setUpTraining: () => {
+                void this.trainer.setUp();
+            },
+            setTrainingModel: (model) => this.trainer.setBaseModel(String(model)),
+            startTraining: () => {
+                const problem = this.trainer.start(this.teach.allExamples);
+                return problem == null ? {ok: true, value: null} : {ok: false, error: problem};
+            },
+            stopTraining: () => this.trainer.stop(),
+            setAddOnEnabled: (id, isEnabled) => this.trainer.setEnabled(String(id), isEnabled === true),
+            removeAddOn: (id) => this.trainer.remove(String(id)),
             setWide: (isWide) => {
                 if (this.isSidebarWide !== (isWide === true)) {
                     this.isSidebarWide = isWide === true;
@@ -841,7 +864,7 @@ export class BrowserWindow {
             settings: this.settings.describe(),
             library: {...this.library.describe(), hasEngine: this.engine.isInstalled, loadedModels: this.engine.loadedModels},
             workflows: {list: this.workflows.list, run: this.workflowRunner.describe()},
-            teach: this.teach.describe()
+            teach: {...this.teach.describe(), training: this.trainer.describe()}
         };
     }
 
@@ -875,6 +898,7 @@ export class BrowserWindow {
         this.workflowRunner.stop();
         this.library.stopAll();
         this.engine.dispose();
+        this.trainer.dispose();
         this.tabs.removeAllListeners();
         this.tabs.closeAll();
         for (const view of [this.toolbar, this.sidebar, this.cursor.view])

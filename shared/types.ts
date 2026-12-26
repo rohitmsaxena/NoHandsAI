@@ -78,7 +78,7 @@ export type BrowserUiState = {
     focusAddressRequest: number
 };
 
-export const providerIds = ["anthropic", "openai", "downloaded", "local", "remote"] as const;
+export const providerIds = ["anthropic", "openai", "downloaded", "trained", "local", "remote"] as const;
 export type ProviderId = (typeof providerIds)[number];
 
 /** How a model reports positions: pixels of the screenshot, or a 0-1000 grid. "auto" goes by the model's name */
@@ -312,6 +312,14 @@ export type SidebarApi = {
     setUseExamples(isOn: boolean): void,
     /** Saves the examples as a file that training tools read. Answers how many were written */
     exportExamples(): Promise<Result<number>>,
+    /** Installs the training tools, which is a download of about a gigabyte */
+    setUpTraining(): void,
+    setTrainingModel(model: string): void,
+    /** Trains an add-on for the chosen model from the saved examples */
+    startTraining(): Result<null>,
+    stopTraining(): void,
+    setAddOnEnabled(id: string, isEnabled: boolean): void,
+    removeAddOn(id: string): void,
     /** Makes the sidebar wider, for the workflow drawing, or back to its usual width */
     setWide(isWide: boolean): void,
     send(text: string): void,

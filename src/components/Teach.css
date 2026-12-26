@@ -18,3 +18,13 @@
 .teachButtons small {color: var(--accent)}
 .correction {display: grid; gap: 8px; justify-items: start; margin-top: 8px}
 .correction textarea {width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--field); color: var(--text); font: inherit; font-size: 13.5px; line-height: 1.45; resize: vertical}
+.trainModel {display: grid; gap: 5px; margin-top: 10px; font-size: 12.5px}
+.trainModel input {width: 100%}
+.trainProgress {display: grid; gap: 4px; margin-top: 12px}
+.trainProgress progress {width: 100%; height: 6px; accent-color: var(--accent)}
+.trainButton {margin-top: 12px}
+.addOn {margin-top: 14px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px}
+.addOnTop {display: flex; align-items: start; gap: 8px; margin-bottom: 8px}
+.addOn .exampleGroup {border-bottom: 0; padding-bottom: 0}
+.teach .addStep .spinner {width: 14px; height: 14px}
+.addOn .check input {margin: 3px 0 0; accent-color: var(--accent)}

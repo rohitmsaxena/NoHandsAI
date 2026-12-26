@@ -224,6 +224,10 @@ for (const name of Object.keys(environment)) if (/proxy/i.test(name)) delete env
 environment.NOHANDS_HUB_URL = `http://localhost:${hub.address().port}`;
 environment.PATH = `${bin}${path.delimiter}${environment.PATH}`;
 environment.NOHANDS_ENGINE_FOLDER = bin;
+// Stands in for Python with MLX: it makes an environment, "trains" by writing the files MLX writes, and serves a model
+fs.writeFileSync(path.join(bin, "python"), `#!${process.execPath}\n${fs.readFileSync(path.join(import.meta.dirname, "fake-python.cjs"), "utf8")}`, {mode: 0o755});
+environment.NOHANDS_PYTHON = path.join(bin, "python");
+environment.NOHANDS_TRAINING = "1";
 const downloadsFolder = path.join(profile, "downloads");
 fs.mkdirSync(downloadsFolder);
 environment.NOHANDS_DOWNLOADS = downloadsFolder;
@@ -1120,6 +1124,60 @@ await test("teaches the model with a skill, a document and corrected answers", a
         const {teach} = await agent();
         return teach.skills.length + teach.documents.length + teach.examples.length === 0;
     }, "everything removed");
+    await goTo("Agent");
+});
+
+await test("trains an add-on from saved examples, and offers the trained model to steps", async () => {
+    await sidebar.evaluate(() => window.nohands.call("selectProvider", ["local"]));
+    await startOver();
+    await goTo("Agent");
+    for (let count = 1; count <= 9; count++) {
+        await ask(`Question ${count}`, [`Answer ${count}`]);
+        await sidebar.evaluate((answer) => window.nohands.call("saveChatExample", [answer]), `Better answer ${count}`);
+    }
+    assert.equal((await agent()).teach.examples.length, 9);
+
+    // The tools are installed once, then one button trains
+    await goTo("Teach");
+    assert.equal(await sidebar.getByRole("button", {name: "Improve this model"}).count(), 0);
+    await sidebar.getByRole("button", {name: "Set up training"}).click();
+    await sidebar.getByRole("button", {name: "Improve this model"}).waitFor({timeout: 20_000});
+    await sidebar.getByLabel("Model to train, in the form MLX reads").fill("mlx-community/Tiny-8bit");
+    await sidebar.getByLabel("Model to train, in the form MLX reads").blur();
+    await until(async () => (await agent()).teach.training.baseModel === "mlx-community/Tiny-8bit", "the model to train");
+    await sidebar.getByRole("button", {name: "Improve this model"}).click();
+    const addOn = await until(async () => {
+        const {training} = (await agent()).teach;
+        return training.status === "idle" ? training.addOns[0] : null;
+    }, "training", 30_000);
+    assert.equal(addOn.examples, 7);
+    assert.equal(addOn.comparisons.length, 2);
+    assert.match(addOn.comparisons[0].before, /^before /);
+    assert.match(addOn.comparisons[0].after, /^after \(weights at /);
+    await sidebar.getByText("Before and after, on questions it didn't learn from").click();
+    await capture("training");
+
+    // The trained model is one of the models a step can use, and answers through its add-on
+    await until(async () => (await agent()).settings.providers.trained.models.includes(addOn.id), "the trained model to be offered");
+    const step = {id: "a", name: "a", kind: "read", provider: "trained", model: addOn.id, instructions: "Reply", inputs: ["request"], review: false, mask: false};
+    await sidebar.evaluate((json) => window.nohands.call("saveWorkflow", [json]), JSON.stringify({id: "taught", name: "Taught", steps: [step]}));
+    const result = await sidebar.evaluate(() => window.nohands.call("runWorkflow", ["taught", "Hello there"]));
+    assert(result.ok, result.error);
+    const run = await until(async () => {
+        const {workflows} = await agent();
+        return workflows.run.status === "running" ? null : workflows.run;
+    }, "workflow", 60_000);
+    assert.equal(run.status, "done", JSON.stringify(run.steps));
+    assert.match(run.steps[0].text, /^after \(weights at \d+\) \[mlx-community\/Tiny-8bit\]/);
+    await sidebar.evaluate(() => window.nohands.call("closeRun", []));
+
+    // Switched off, it isn't offered. Deleting it leaves nothing running
+    await sidebar.getByLabel("Offer it as a model, under “Trained by you”").click();
+    await until(async () => !(await agent()).settings.providers.trained.connected, "the trained model to go");
+    await sidebar.getByRole("button", {name: `Delete ${addOn.id}`}).click();
+    await until(async () => (await agent()).teach.training.addOns.length === 0, "the add-on to be deleted");
+    await sidebar.evaluate(() => window.nohands.call("removeWorkflow", ["taught"]));
+    for (const example of (await agent()).teach.examples) await sidebar.evaluate((id) => window.nohands.call("removeExample", [id]), example.id);
     await goTo("Agent");
 });
 

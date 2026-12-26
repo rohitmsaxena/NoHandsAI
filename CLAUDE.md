@@ -41,6 +41,8 @@
 - `e2e/run.mjs` starts the app with its own profile, a stand-in for the keychain, and sRGB colors, so it also passes on a Mac
 - These only work in a build that isn't packaged: `NOHANDS_HUB_URL` (stand-in for Hugging Face), `NOHANDS_DOWNLOADS` (downloads folder).
   `NOHANDS_ENGINE_FOLDER` names the only folder to look for llama.cpp in
+- `NOHANDS_PYTHON` names the Python that training uses, and `NOHANDS_TRAINING=1` allows training off a Mac. The tests set both, with
+  `e2e/fake-python.cjs` standing in for Python and MLX
 - Wait for the toolbar to show a new tab before typing its address (`open` in the tests does)
 
 ## CI

@@ -47,6 +47,49 @@ export type Example = {
     savedAt: number
 };
 
+/** How a held-back question was answered before and after training, next to the answer the user wanted */
+export type Comparison = {
+    prompt: string,
+    wanted: string,
+    before: string,
+    after: string
+};
+
+/**
+ * What training made: a small file that changes how a model answers. The model itself stays as it was, and the add-on
+ * can be switched off or deleted
+ */
+export type AddOn = {
+    /** Also the name it has among the models to pick from */
+    id: string,
+    /** The model it was trained for */
+    baseModel: string,
+    examples: number,
+    trainedAt: number,
+    /** Of the held-back answers, the share of words the trained model predicts right, from 0 to 1 */
+    accuracy: number,
+    comparisons: Comparison[],
+    /** Whether it's offered as a model to use */
+    enabled: boolean
+};
+
+export type TrainingInfo = {
+    /** Training runs on Apple's MLX, which needs a Mac with Apple silicon */
+    supported: boolean,
+    setup: "missing" | "installing" | "ready" | "failed",
+    /** The model to train, in the form MLX reads. It's a separate download from the one llama.cpp runs */
+    baseModel: string,
+    status: "idle" | "training" | "comparing" | "failed",
+    /** From 0 to 1 */
+    progress: number,
+    /** Why setting up or training didn't work */
+    error: string | null,
+    addOns: AddOn[]
+};
+
+/** Fewer examples than this teach a model very little, and are easily learned by heart */
+export const minExamplesToTrain = 8;
+
 export type TeachInfo = {
     skills: Skill[],
     documents: DocumentInfo[],
@@ -54,7 +97,8 @@ export type TeachInfo = {
     /** Saved examples are shown to the model when it does the same job again */
     useExamples: boolean,
     /** The agent in the chat looks things up in the documents */
-    agentLookup: boolean
+    agentLookup: boolean,
+    training: TrainingInfo
 };
 
 export const chatKey = "chat";

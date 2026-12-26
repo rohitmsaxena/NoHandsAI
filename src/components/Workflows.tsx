@@ -20,7 +20,7 @@ import type {TeachInfo} from "../../shared/teach.ts";
 type Api = Remote<SidebarApi>;
 
 const providerNames: Record<ProviderId, string> = {
-    anthropic: "Anthropic", openai: "OpenAI", downloaded: "Downloaded", local: "On this computer", remote: "Your own server"
+    anthropic: "Anthropic", openai: "OpenAI", downloaded: "Downloaded", trained: "Trained by you", local: "On this computer", remote: "Your own server"
 };
 
 const effortNames: Record<Effort, string> = {low: "Low", medium: "Medium", high: "High", xhigh: "Very high", max: "Maximum"};

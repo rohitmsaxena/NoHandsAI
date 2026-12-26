@@ -181,7 +181,7 @@ export function findProblem(workflow: Workflow, settings: SettingsInfo) {
 
 /** Whether using this model sends data to another computer */
 export function leavesComputer(provider: ProviderId, baseUrl: string, model: string) {
-    if (provider === "downloaded")
+    if (provider === "downloaded" || provider === "trained")
         return false;
     // Ollama also offers hosted models, through the same local address
     if (/[-:]cloud$/.test(model))

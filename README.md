@@ -65,6 +65,12 @@ The Teach tab is for making the model you already use better at your work. It wo
 - **Documents** are text files the model can look things up in. For each question, the few passages that fit are found by the words they share, and only those are given to the model. No model is needed to find them.
 - **Examples** are answers you marked as good or corrected, with "Good answer" and "Correct it" under an answer in the chat or in a workflow result. When the model does the same job again, it's shown the closest ones, so it copies their form and style. They can be saved as a JSONL file for training tools.
 
+- **Training** makes a small add-on (LoRA) for a model from your examples, so the model itself answers your way without being shown the examples each time. It needs a Mac with Apple silicon and at least 8 saved examples. "Set up training" installs Apple's MLX tools once, about 1 GB, into a Python environment of the app's own. "Improve this model" then trains, usually in under a minute for a small model.
+  - The model is trained in the form MLX reads, which is a separate download from the GGUF file that llama.cpp runs. The app suggests the matching one from the MLX community on Hugging Face.
+  - Some examples are held back. Training stops at the point where the held-back answers were predicted best, and you see how the model answered those questions before and after.
+  - The add-on shows up as a model under "Trained by you". The original model is untouched, and the add-on can be switched off or deleted.
+  - A trained model is good at the job it learned. It's a poor choice for the browsing agent, because a small model that learned one style tends to use it everywhere.
+
 Everything you teach is kept in files on this computer. A step's model gets a skill, passages or examples only when you turned them on for that step.
 
 ## Browser
