@@ -1,3 +1,4 @@
+import {type Effort, effortLevels, maxAnswerTokens} from "../../../shared/workflow.ts";
 import {requestJson} from "./http.ts";
 import type {Fetch, ModelClient, Turn} from "./types.ts";
 import type {Screenshot} from "../page.ts";
@@ -9,17 +10,31 @@ export async function listAnthropicModels(fetch: Fetch, baseUrl: string, apiKey:
     return (response?.data ?? []).map((model: any) => model?.id).filter((id: unknown) => typeof id === "string");
 }
 
+/** The models with the effort levels each one takes, as the provider reports them */
+export async function listAnthropicEfforts(fetch: Fetch, baseUrl: string, apiKey: string, signal: AbortSignal) {
+    const response = await requestJson(fetch, `${baseUrl}/models?limit=100`, {headers: headers(apiKey), signal});
+    const efforts: Record<string, Effort[]> = {};
+    for (const model of Array.isArray(response?.data) ? response.data : []) {
+        const effort = model?.capabilities?.effort;
+        if (typeof model?.id === "string" && effort?.supported === true)
+            efforts[model.id] = effortLevels.filter((level) => effort[level]?.supported === true);
+    }
+
+    return efforts;
+}
+
 export function createAnthropicClient(fetch: Fetch, baseUrl: string, apiKey: string, model: string): ModelClient {
     const source = `anthropic/${model}`;
 
     return {
-        async reply({system, turns, tools, signal}) {
+        async reply({system, turns, tools, signal, options}) {
             const response = await requestJson(fetch, `${baseUrl}/messages`, {
                 headers: headers(apiKey),
                 signal,
                 body: {
                     model,
-                    max_tokens: 16_000,
+                    "max_tokens": options?.maxTokens ?? maxAnswerTokens,
+                    ...(options?.effort == null ? {} : {"output_config": {effort: options.effort}}),
                     system: [{type: "text", text: system, "cache_control": {type: "ephemeral"}}],
                     ...(tools.length === 0 ? {} : {
                         tools: tools.map(({name, description, parameters}) => ({name, description, "input_schema": parameters}))
@@ -69,7 +84,7 @@ function toMessage(turn: Turn, source: string) {
             "is_error": result.isError ?? false,
             content: [
                 {type: "text", text: result.text},
-                ...(result.image == null ? [] : [toImage(result.image)])
+                ...[...result.frames ?? [], ...(result.image == null ? [] : [result.image])].map(toImage)
             ]
         }))
     };

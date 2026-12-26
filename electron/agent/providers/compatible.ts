@@ -19,13 +19,15 @@ export async function listCompatibleModels(fetch: Fetch, baseUrl: string, apiKey
 export function createCompatibleClient(fetch: Fetch, baseUrl: string, apiKey: string, model: string): ModelClient {
     let writesJson = false;
 
-    async function send({system, turns, tools, signal}: ModelRequest) {
+    async function send({system, turns, tools, signal, options}: ModelRequest) {
         const response = await requestJson(fetch, `${baseUrl}/chat/completions`, {
             headers: headers(apiKey),
             signal,
             body: {
                 model,
                 stream: false,
+                ...(options?.maxTokens == null ? {} : {"max_tokens": options.maxTokens}),
+                ...(options?.temperature == null ? {} : {temperature: options.temperature}),
                 messages: [
                     {role: "system", content: writesJson && tools.length > 0 ? system + jsonInstructions(tools) : system},
                     ...turns.flatMap((turn) => toMessages(turn, writesJson))
@@ -151,7 +153,7 @@ function toMessages(turn: Turn, writesJson: boolean): unknown[] {
     }
 
     // This API doesn't take images in tool results, so they follow in a user message
-    const images = turn.results.flatMap((result) => (result.image == null ? [] : [toImage(result.image)]));
+    const images = turn.results.flatMap((result) => [...result.frames ?? [], ...(result.image == null ? [] : [result.image])].map(toImage));
 
     if (writesJson)
         return [{

@@ -3,7 +3,8 @@ import {isPrivateHost} from "../browser/address.ts";
 import {
     type ApprovalMode, type ConnectOptions, type ConnectResult, type CoordinateMode, type ProviderId, providerIds, type SettingsInfo
 } from "../../shared/types.ts";
-import {createAnthropicClient, listAnthropicModels} from "./providers/anthropic.ts";
+import {type Effort, type ModelOptions, usableOptions} from "../../shared/workflow.ts";
+import {createAnthropicClient, listAnthropicEfforts, listAnthropicModels} from "./providers/anthropic.ts";
 import {createCompatibleClient, listCompatibleModels} from "./providers/compatible.ts";
 import {createOpenAiClient, listOpenAiModels} from "./providers/openai.ts";
 import type {Fetch, ModelClient} from "./providers/types.ts";
@@ -18,8 +19,17 @@ export type KeyVault = {
 export type LocalModels = {
     list(): string[],
     isReady(): boolean,
-    use<Value>(model: string, signal: AbortSignal, request: (url: string, key: string) => Promise<Value>): Promise<Value>
+    /** Runs a request with the model loaded. The server may know the model by another name than the app does */
+    use<Value>(
+        model: string, signal: AbortSignal, request: (url: string, key: string, serverModel?: string) => Promise<Value>
+    ): Promise<Value>
 };
+
+/** The providers whose models run inside the app, so they need no key or address */
+const builtIn = ["downloaded", "trained"] as const;
+type BuiltIn = (typeof builtIn)[number];
+const isBuiltIn = (id: ProviderId): id is BuiltIn => (builtIn as readonly ProviderId[]).includes(id);
+const noModels: LocalModels = {list: () => [], isReady: () => false, use: () => Promise.reject(new Error("There are no such models."))};
 
 type Provider = {
     apiKey: string,
@@ -27,6 +37,7 @@ type Provider = {
     baseUrl: string,
     model: string,
     models: string[],
+    efforts: Record<string, Effort[]>,
     coordinates: CoordinateMode,
     connected: boolean
 };
@@ -35,6 +46,7 @@ const defaultUrls: Record<ProviderId, string> = {
     anthropic: "https://api.anthropic.com/v1",
     openai: "https://api.openai.com/v1",
     downloaded: "",
+    trained: "",
     local: "http://localhost:11434/v1",
     remote: ""
 };
@@ -53,21 +65,28 @@ export class AgentSettings {
     private readonly filePath: string;
     private readonly vault: KeyVault;
     private readonly fetch: Fetch;
-    private readonly localModels: LocalModels;
+    private readonly builtInModels: Record<BuiltIn, LocalModels>;
     private readonly onChange: () => void;
     private readonly providers: Record<ProviderId, Provider>;
     private activeProvider: ProviderId | null = null;
     private approvalMode: ApprovalMode = "risky";
+    private mistakes = true;
 
-    public constructor(filePath: string, vault: KeyVault, fetch: Fetch, localModels: LocalModels, onChange: () => void) {
+    public constructor(
+        filePath: string, vault: KeyVault, fetch: Fetch, localModels: LocalModels, onChange: () => void, trainedModels = noModels
+    ) {
         this.filePath = filePath;
         this.vault = vault;
         this.fetch = fetch;
-        this.localModels = localModels;
+        this.builtInModels = {downloaded: localModels, trained: trainedModels};
         this.onChange = onChange;
         this.providers = Object.fromEntries(providerIds.map((id) => [id, {
-            apiKey: "", encryptedKey: null, baseUrl: defaultUrls[id], model: "", models: [], coordinates: "auto", connected: false
+            apiKey: "", encryptedKey: null, baseUrl: defaultUrls[id], model: "", models: [], efforts: {}, coordinates: "auto", connected: false
         }])) as unknown as Record<ProviderId, Provider>;
+    }
+
+    public get typingMistakes() {
+        return this.mistakes;
     }
 
     public get approval() {
@@ -92,10 +111,11 @@ export class AgentSettings {
         return {
             activeProvider: this.activeProvider,
             approval: this.approvalMode,
+            typingMistakes: this.mistakes,
             providers: Object.fromEntries(providerIds.map((id) => {
-                const {apiKey, encryptedKey, connected, baseUrl, model, models, coordinates} = this.providers[id];
+                const {apiKey, encryptedKey, connected, baseUrl, model, models, efforts, coordinates} = this.providers[id];
                 return [id, {
-                    connected, baseUrl, model, models, coordinates, hasKey: apiKey !== "", keyIsSaved: apiKey === "" || encryptedKey != null
+                    connected, baseUrl, model, models, efforts, coordinates, hasKey: apiKey !== "", keyIsSaved: apiKey === "" || encryptedKey != null
                 }];
             })) as SettingsInfo["providers"]
         };
@@ -113,7 +133,7 @@ export class AgentSettings {
             if (from == null || typeof from !== "object")
                 continue;
 
-            if (id === "downloaded") {
+            if (isBuiltIn(id)) {
                 if (provider.models.includes(from.model))
                     provider.model = from.model;
 
@@ -130,11 +150,13 @@ export class AgentSettings {
 
             provider.model = typeof from.model === "string" ? from.model : "";
             provider.models = Array.isArray(from.models) ? from.models.filter((model: unknown) => typeof model === "string") : [];
+            provider.efforts = from.efforts != null && typeof from.efforts === "object" ? from.efforts : {};
             provider.coordinates = ["pixels", "grid1000"].includes(from.coordinates) ? from.coordinates : "auto";
             provider.connected = from.connected === true && (provider.apiKey !== "" || (from.encryptedKey == null && from.hadKey !== true));
         }
 
         this.approvalMode = saved.approval === "every" ? "every" : "risky";
+        this.mistakes = saved.typingMistakes !== false;
         if (providerIds.includes(saved.activeProvider) && this.providers[saved.activeProvider as ProviderId].connected)
             this.activeProvider = saved.activeProvider;
 
@@ -143,8 +165,8 @@ export class AgentSettings {
 
     /** Checks the key and address by listing the models, and saves them only if that works */
     public async connect(id: ProviderId, {apiKey, baseUrl}: ConnectOptions): Promise<ConnectResult> {
-        if (id === "downloaded")
-            return {ok: false, error: "Get models under Models."};
+        if (isBuiltIn(id))
+            return {ok: false, error: id === "trained" ? "Train a model under Teach." : "Get models under Models."};
 
         const provider = this.providers[id];
         const isHosted = id === "anthropic" || id === "openai";
@@ -164,17 +186,24 @@ export class AgentSettings {
                 return {ok: false, error: "Use an https address. Over http, others could see your screenshots and key."};
 
             const listModels = {
-                anthropic: listAnthropicModels, openai: listOpenAiModels, local: listCompatibleModels, remote: listCompatibleModels
+                anthropic: listAnthropicModels, openai: listOpenAiModels, trained: listCompatibleModels, local: listCompatibleModels,
+                remote: listCompatibleModels
             }[id];
             const models = await listModels(this.fetch, url, key, AbortSignal.timeout(connectTimeout));
             if (models.length === 0)
                 return {ok: false, error: "Connected, but no models are available there. Add one and try again."};
+
+            // Which settings each model takes. Without the answer, none are offered
+            const efforts = id === "anthropic"
+                ? await listAnthropicEfforts(this.fetch, url, key, AbortSignal.timeout(connectTimeout)).catch(() => ({}))
+                : {};
 
             Object.assign(provider, {
                 apiKey: key,
                 encryptedKey: key === "" ? null : await this.vault.encrypt(key),
                 baseUrl: url,
                 models,
+                efforts,
                 model: models.includes(provider.model)
                     ? provider.model
                     : models.find((model) => preferredModel[id]?.test(model)) ?? models[0]!,
@@ -189,35 +218,39 @@ export class AgentSettings {
         }
     }
 
-    /** Follows what's downloaded. These models need no connection, so they're ready once llama.cpp is installed */
+    /** Follows what's downloaded and what was trained. These models need no connection, so they're ready once their engine is */
     public syncDownloaded() {
-        const provider = this.providers.downloaded;
-        const models = this.localModels.list();
-        const connected = models.length > 0 && this.localModels.isReady();
-        if (connected === provider.connected && models.join("\n") === provider.models.join("\n"))
-            return;
+        for (const id of builtIn) {
+            const provider = this.providers[id];
+            const models = this.builtInModels[id].list();
+            const connected = models.length > 0 && this.builtInModels[id].isReady();
+            if (connected === provider.connected && models.join("\n") === provider.models.join("\n"))
+                continue;
 
-        Object.assign(provider, {
-            models,
-            connected,
-            model: models.includes(provider.model)
-                ? provider.model
-                : models.find((model) => preferredModel.downloaded!.test(model)) ?? models[0] ?? ""
-        } satisfies Partial<Provider>);
+            Object.assign(provider, {
+                models,
+                connected,
+                model: models.includes(provider.model)
+                    ? provider.model
+                    : models.find((model) => preferredModel.downloaded!.test(model)) ?? models[0] ?? ""
+            } satisfies Partial<Provider>);
 
-        if (connected)
-            this.activeProvider ??= "downloaded";
-        else if (this.activeProvider === "downloaded")
-            this.activeProvider = providerIds.find((other) => this.providers[other].connected) ?? null;
+            if (connected)
+                this.activeProvider ??= id;
+            else if (this.activeProvider === id)
+                this.activeProvider = providerIds.find((other) => this.providers[other].connected) ?? null;
 
-        this.onChange();
+            this.onChange();
+        }
     }
 
     public disconnect(id: ProviderId) {
-        if (id === "downloaded")
+        if (isBuiltIn(id))
             return;
 
-        Object.assign(this.providers[id], {apiKey: "", encryptedKey: null, connected: false, models: [], model: ""} satisfies Partial<Provider>);
+        Object.assign(this.providers[id], {
+            apiKey: "", encryptedKey: null, connected: false, models: [], efforts: {}, model: ""
+        } satisfies Partial<Provider>);
         if (this.activeProvider === id)
             this.activeProvider = providerIds.find((other) => this.providers[other].connected) ?? null;
 
@@ -245,6 +278,11 @@ export class AgentSettings {
         this.changed();
     }
 
+    public setTypingMistakes(isOn: boolean) {
+        this.mistakes = isOn;
+        this.changed();
+    }
+
     public setApproval(mode: ApprovalMode) {
         this.approvalMode = mode;
         this.changed();
@@ -254,21 +292,30 @@ export class AgentSettings {
         return this.activeProvider == null ? null : this.createClientFor(this.activeProvider, this.providers[this.activeProvider].model);
     }
 
-    /** A client for a specific model, or null when it isn't connected */
-    public createClientFor(id: ProviderId, model: string): ModelClient | null {
+    /** A client for a specific model, or null when it isn't connected. Settings the model doesn't take are left out */
+    public createClientFor(id: ProviderId, model: string, options: ModelOptions = {}): ModelClient | null {
+        const client = this.createPlainClient(id, model);
+        const usable = usableOptions(options, id, model, this.describe());
+        return client == null || Object.keys(usable).length === 0
+            ? client
+            : {reply: (request) => client.reply({...request, options: usable})};
+    }
+
+    private createPlainClient(id: ProviderId, model: string): ModelClient | null {
         const {apiKey, baseUrl, connected, models} = this.providers[id];
         if (!connected || !models.includes(model))
             return null;
 
-        if (id === "downloaded")
+        if (isBuiltIn(id))
             return {
-                reply: (request) => this.localModels.use(model, request.signal, (url, key) => (
-                    createCompatibleClient(this.fetch, `${url}/v1`, key, model).reply(request)
+                reply: (request) => this.builtInModels[id].use(model, request.signal, (url, key, serverModel) => (
+                    createCompatibleClient(this.fetch, `${url}/v1`, key, serverModel ?? model).reply(request)
                 ))
             };
 
         const create = {
-            anthropic: createAnthropicClient, openai: createOpenAiClient, local: createCompatibleClient, remote: createCompatibleClient
+            anthropic: createAnthropicClient, openai: createOpenAiClient, trained: createCompatibleClient, local: createCompatibleClient,
+            remote: createCompatibleClient
         }[id];
         return create(this.fetch, baseUrl, apiKey, model);
     }
@@ -277,9 +324,10 @@ export class AgentSettings {
         writeJson(this.filePath, {
             activeProvider: this.activeProvider,
             approval: this.approvalMode,
+            typingMistakes: this.mistakes,
             providers: Object.fromEntries(providerIds.map((id) => {
-                const {encryptedKey, baseUrl, model, models, coordinates, connected, apiKey} = this.providers[id];
-                return [id, {encryptedKey, hadKey: apiKey !== "", baseUrl, model, models, coordinates, connected}];
+                const {encryptedKey, baseUrl, model, models, efforts, coordinates, connected, apiKey} = this.providers[id];
+                return [id, {encryptedKey, hadKey: apiKey !== "", baseUrl, model, models, efforts, coordinates, connected}];
             }))
         });
         this.onChange();

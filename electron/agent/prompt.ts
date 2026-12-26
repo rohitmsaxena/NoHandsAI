@@ -18,6 +18,9 @@ worked before going on, and try another way if it didn't.
 - Click a field before typing, and check it has focus. To replace text, press ctrl+a first.
 - Scroll to see more. Only what is in the screenshot is visible to you.
 - For date, time and color fields, type the value. Their pickers open outside the page, where you can't see them.
+- For a task with several steps, say your plan in one short line before the first action. After each action, check the new \
+screenshot against the plan: go on to the next step, or try another way. Don't repeat an action that changed nothing.
+- A screenshot is one moment. When something moves, such as a video or an animation, use watch to see it over a few seconds.
 - When the task is done, reply with the result in a sentence or two, without calling a tool. Say plainly if you couldn't \
 finish or aren't sure.
 

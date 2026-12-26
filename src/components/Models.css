@@ -6,14 +6,19 @@
 .notice p {margin: 0}
 .notice code {padding: 6px 10px; border-radius: 7px; background: var(--surface); user-select: all}
 
-.modelRow, .fileRow, .hubModel > button {width: 100%; display: flex; align-items: center; gap: 10px; padding: 8px 0; text-align: left}
+.modelRow, .fileRow, .hubModelTop > button:first-child {width: 100%; display: flex; align-items: center; gap: 10px; padding: 8px 0; text-align: left}
+.hubModelTop {display: flex; align-items: center; gap: 4px}
+.hubModelTop > button:first-child {flex: 1; min-width: 0}
+.starred .fileRow {padding-left: 12px}
 .modelRow, .hubModel {border-bottom: 1px solid var(--line)}
 .modelName {flex: 1; min-width: 0; display: grid}
 .modelName > span {overflow-wrap: anywhere; font-weight: 500}
-.modelRow > small, .hubModel > button > small {flex: none}
+.modelRow > small, .hubModelTop > button > small {flex: none; max-width: 45%; text-align: right}
 .sees {display: inline-block; margin-left: 5px; vertical-align: -3px; color: var(--accent)}
 .sees .icon {width: 15px; height: 15px}
 .searchBox {width: 100%}
+.filters {display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap}
+.filters select {height: 28px; border: 1px solid var(--line); border-radius: 7px; padding: 0 6px; background: var(--surface); color: var(--text); font: inherit; font-size: 12.5px}
 .filter {display: flex; align-items: center; gap: 8px; margin: 10px 0; cursor: pointer}
 .filter input, .stepCard input[type=checkbox] {margin: 0; accent-color: var(--accent)}
 .files {padding: 0 0 12px 12px}

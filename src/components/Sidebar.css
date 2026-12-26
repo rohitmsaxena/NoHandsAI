@@ -7,6 +7,12 @@
 .chatBar {flex: none; display: flex; align-items: center; justify-content: space-between; min-height: 38px; padding: 4px 10px 0}
 .modelPicker {max-width: 290px; height: 28px; border: 0; border-radius: 7px; padding: 0 6px; background: transparent; color: var(--muted); font: inherit; font-size: 12.5px}
 .modelPicker:hover {background: var(--hover)}
+.attachment {flex: none; display: flex; align-items: center; gap: 7px; margin: 0; padding: 2px 16px 6px; color: var(--muted); font-size: 12.5px; border-bottom: 1px solid var(--line)}
+.attachmentDot {flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--muted)}
+.attachmentName {min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis}
+.attachment small {flex: none}
+.elsewhere {flex: none; margin: 0; padding: 8px 16px 0; color: var(--muted); font-size: 13px}
+.elsewhere .linkButton {margin-left: 6px}
 
 .messages {flex: 1; min-height: 0; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 10px; font-size: 14px; line-height: 1.5}
 .messages > * {flex: none}

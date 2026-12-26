@@ -46,6 +46,8 @@ export const tools: ToolDefinition[] = [
         keys: {type: "string"}
     }),
     tool("wait", "Wait for something on the page to finish.", {seconds: {type: "number", description: "Up to 20"}}),
+    tool("watch", "Watch the page for a few seconds when something on it moves, such as a video, an animation or a loading bar. " +
+        "Returns a few pictures taken over that time, oldest first.", {seconds: {type: "number", description: "From 1 to 6"}}),
     tool("go_to", "Enter a web address or search terms in the address bar.", {address: {type: "string"}}),
     tool("go_back", "Go back to the previous page."),
     tool("open_tab", "Open a new tab and work there.", {address: {type: "string"}}),

@@ -16,6 +16,15 @@
     --danger: light-dark(#b3261e, #f2958e);
     --danger-soft: light-dark(#fbe9e7, #46292a);
     --notice: light-dark(#8a4b08, #e6b36a);
+    --group-grey: #5f6368;
+    --group-blue: #1a66d6;
+    --group-red: #c5372c;
+    --group-yellow: #a06a00;
+    --group-green: #1c7c3c;
+    --group-pink: #c2257a;
+    --group-purple: #8a3fd0;
+    --group-cyan: #007b83;
+    --group-orange: #c25b0a;
     font-family: "Inter Variable", system-ui, sans-serif;
     color: var(--text);
 }

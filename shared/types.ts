@@ -1,6 +1,7 @@
 // Types shared by the main process and the two UI views (toolbar and sidebar).
 
-import type {Workflow} from "./workflow.ts";
+import type {TeachInfo} from "./teach.ts";
+import type {Effort, Workflow} from "./workflow.ts";
 
 export type TabInfo = {
     id: string,
@@ -11,7 +12,29 @@ export type TabInfo = {
     canGoBack: boolean,
     canGoForward: boolean,
     /** The agent is working in this tab right now */
-    agentActive: boolean
+    agentActive: boolean,
+    groupId: string | null,
+    /** A message the page is showing with alert or confirm. The page waits until it's answered */
+    dialog: PageDialog | null
+};
+
+export type PageDialog = {
+    kind: "alert" | "confirm",
+    /** The site that's asking */
+    origin: string,
+    message: string
+};
+
+export const groupColors = ["grey", "blue", "red", "yellow", "green", "pink", "purple", "cyan", "orange"] as const;
+export type GroupColor = (typeof groupColors)[number];
+
+/** Tabs that belong together. They sit next to each other in the tab strip */
+export type TabGroupInfo = {
+    id: string,
+    name: string,
+    color: GroupColor,
+    /** Its tabs are hidden in the tab strip, but stay open */
+    collapsed: boolean
 };
 
 export type Bookmark = {
@@ -19,16 +42,43 @@ export type Bookmark = {
     title: string
 };
 
+/** A file a page is downloading, or has downloaded */
+export type FileDownload = {
+    id: string,
+    name: string,
+    path: string,
+    received: number,
+    /** 0 when the server didn't say how large the file is */
+    total: number,
+    status: "running" | "done" | "failed" | "cancelled"
+};
+
+/** Find in page: what's being looked for, and how many places have it */
+export type FindState = {
+    matches: number,
+    /** Which match is marked, counted from 1 */
+    current: number,
+    /** Increases each time the find bar should take focus */
+    focusRequest: number
+};
+
 export type BrowserUiState = {
     tabs: TabInfo[],
+    groups: TabGroupInfo[],
+    /** The group whose name is being typed, right after it was made or when renaming */
+    editingGroupId: string | null,
     activeTabId: string | null,
     bookmarks: Bookmark[],
+    downloads: FileDownload[],
+    downloadsOpen: boolean,
+    /** Null while the find bar is closed */
+    find: FindState | null,
     sidebarOpen: boolean,
     /** Increases each time the address bar should take focus */
     focusAddressRequest: number
 };
 
-export const providerIds = ["anthropic", "openai", "downloaded", "local", "remote"] as const;
+export const providerIds = ["anthropic", "openai", "downloaded", "trained", "local", "remote"] as const;
 export type ProviderId = (typeof providerIds)[number];
 
 /** How a model reports positions: pixels of the screenshot, or a 0-1000 grid. "auto" goes by the model's name */
@@ -45,12 +95,16 @@ export type ProviderInfo = {
     baseUrl: string,
     model: string,
     models: string[],
+    /** For each model that can be told how hard to think, the levels it takes */
+    efforts: Record<string, Effort[]>,
     coordinates: CoordinateMode
 };
 
 export type SettingsInfo = {
     activeProvider: ProviderId | null,
     approval: ApprovalMode,
+    /** The agent types like a person: now and then it hits a neighboring key, notices, and corrects it */
+    typingMistakes: boolean,
     providers: Record<ProviderId, ProviderInfo>
 };
 
@@ -73,6 +127,14 @@ export type AgentState = {
     status: "idle" | "running" | "waiting",
     items: ChatItem[],
     pending: PendingRequest | null
+};
+
+/** What a chat belongs to: one tab, or a group of tabs. The agent only sees and uses the tabs in it */
+export type ChatAttachment = {
+    kind: "tab" | "group",
+    name: string,
+    color: GroupColor | null,
+    tabCount: number
 };
 
 /** A search result on Hugging Face */
@@ -102,6 +164,17 @@ export type InstalledModel = {
     canSee: boolean
 };
 
+/** A model the user marked to keep at hand. It stays listed after its files are deleted, so it can be downloaded again */
+export type StarredModel = {
+    repo: string,
+    canSee: boolean,
+    /** The versions that were downloaded at some point, whether or not they're still on this computer */
+    versions: Array<{id: string, size: number}>
+};
+
+export const hubSorts = ["downloads", "likes", "trendingScore", "createdAt"] as const;
+export type HubSort = (typeof hubSorts)[number];
+
 export type Download = {
     id: string,
     received: number,
@@ -113,9 +186,10 @@ export type Download = {
 export type LibraryInfo = {
     /** Whether llama.cpp's server, which runs downloaded models, is installed */
     hasEngine: boolean,
-    /** The model in memory right now */
-    loadedModel: string | null,
+    /** The downloaded models in memory right now. Several stay loaded when they fit together */
+    loadedModels: string[],
     installed: InstalledModel[],
+    starred: StarredModel[],
     downloads: Download[],
     hasToken: boolean
 };
@@ -129,7 +203,9 @@ export type StepRun = {
     text: string,
     /** What a browsing step did */
     items: ChatItem[],
-    pending: PendingRequest | null
+    pending: PendingRequest | null,
+    /** The steps that this one's arrows led to. Null until it's done */
+    followed: string[] | null
 };
 
 export type WorkflowRun = {
@@ -145,9 +221,14 @@ export type WorkflowsInfo = {
 };
 
 export type SidebarUiState = AgentState & {
+    /** What the chat on screen is attached to. Null when no tab is open */
+    attachment: ChatAttachment | null,
+    /** Another chat's agent is working, so this one has to wait. The name says where */
+    busyElsewhere: string | null,
     settings: SettingsInfo,
     library: LibraryInfo,
-    workflows: WorkflowsInfo
+    workflows: WorkflowsInfo,
+    teach: TeachInfo
 };
 
 export type Result<Value> = {ok: true, value: Value} | {ok: false, error: string};
@@ -170,6 +251,31 @@ export type ToolbarApi = {
     newTab(): void,
     closeTab(tabId: string): void,
     switchTab(tabId: string): void,
+    /** Moves a tab next to another one, and into that one's group */
+    moveTab(tabId: string, targetId: string, side: "before" | "after"): void,
+    /** Opens the right-click menu of a tab or a group */
+    showTabMenu(tabId: string): void,
+    showGroupMenu(groupId: string): void,
+    /** Puts a tab in a group. Without a group, a new one is made */
+    groupTab(tabId: string, groupId?: string): void,
+    ungroupTab(tabId: string): void,
+    renameGroup(groupId: string, name: string): void,
+    setGroupColor(groupId: string, color: GroupColor): void,
+    toggleGroup(groupId: string): void,
+    /** Keeps the tabs and removes the group */
+    removeGroup(groupId: string): void,
+    /** Closes the group's tabs */
+    closeGroup(groupId: string): void,
+    reopenClosedTab(): void,
+    /** Looks for text in the page, or goes to the next or previous place that has it */
+    find(text: string, forward: boolean): void,
+    closeFind(): void,
+    toggleDownloads(): void,
+    showDownload(id: string): void,
+    cancelDownload(id: string): void,
+    clearDownloads(): void,
+    /** Answers the message a page is showing */
+    answerDialog(tabId: string, accept: boolean): void,
     navigate(input: string): void,
     goBack(): void,
     goForward(): void,
@@ -190,12 +296,42 @@ export type SidebarApi = {
     selectModel(provider: ProviderId, model: string): void,
     setCoordinates(provider: ProviderId, mode: CoordinateMode): void,
     setApproval(mode: ApprovalMode): void,
+    setTypingMistakes(isOn: boolean): void,
+    /** The skill as JSON. Answers false when it isn't valid */
+    saveSkill(json: string): boolean,
+    removeSkill(id: string): void,
+    /** Lets the user pick a text file to look things up in */
+    addDocument(): Promise<Result<null>>,
+    removeDocument(id: string): void,
+    setAgentLookup(isOn: boolean): void,
+    /** Keeps a finished step's answer, as it is or as the user corrected it, to show the model next time */
+    saveStepExample(stepId: string, answer: string): Result<null>,
+    /** Keeps the chat's last answer the same way */
+    saveChatExample(answer: string): Result<null>,
+    removeExample(id: string): void,
+    setUseExamples(isOn: boolean): void,
+    /** Saves the examples as a file that training tools read. Answers how many were written */
+    exportExamples(): Promise<Result<number>>,
+    /** Installs the training tools, which is a download of about a gigabyte */
+    setUpTraining(): void,
+    setTrainingModel(model: string): void,
+    /** Trains an add-on for the chosen model from the saved examples */
+    startTraining(): Result<null>,
+    stopTraining(): void,
+    setAddOnEnabled(id: string, isEnabled: boolean): void,
+    removeAddOn(id: string): void,
+    /** Makes the sidebar wider, for the workflow drawing, or back to its usual width */
+    setWide(isWide: boolean): void,
     send(text: string): void,
     stop(): void,
     reset(): void,
     respond(requestId: number, answer: string): void,
+    /** Shows the tab where another chat's agent is working */
+    showBusyChat(): void,
     openLink(url: string): void,
-    searchModels(query: string, onlyVision: boolean): Promise<Result<HubModel[]>>,
+    searchModels(query: string, onlyVision: boolean, sort: HubSort): Promise<Result<HubModel[]>>,
+    /** Adds a model to the starred list, or takes it off. Its files aren't touched */
+    starModel(repo: string, canSee: boolean, isStarred: boolean): void,
     listFiles(repo: string): Promise<Result<HubFile[]>>,
     downloadModel(id: string): void,
     cancelDownload(id: string): void,

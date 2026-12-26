@@ -1,5 +1,5 @@
 import {sleep, type Point} from "./human.ts";
-import {AgentPage, type Screenshot} from "./page.ts";
+import {AgentPage, looksTheSame, type Screenshot} from "./page.ts";
 import {systemPrompt} from "./prompt.ts";
 import {actingTools, ToolArguments, tools} from "./tools.ts";
 import type {ModelClient, ToolCall, ToolResult, Turn} from "./providers/types.ts";
@@ -8,10 +8,12 @@ import type {AgentState, ApprovalMode, ChatItem, CoordinateMode, PendingRequest}
 
 /** What the agent needs from the browser window */
 export type AgentBrowser = {
-    /** The tabs in order, as the user sees them */
+    /** The tabs the agent may use, in the order the user sees them. Other open tabs aren't mentioned to the model */
     listTabs(): Array<{tab: Tab, title: string, url: string}>,
+    /** The tab to start in: the one on screen when the agent may use it, or else another of its tabs */
     activeTab(): Tab | null,
-    openTab(address: string): Tab,
+    /** Opens a tab next to the one it's working in */
+    openTab(address: string, from: Tab | null): Tab,
     closeTab(tab: Tab): void,
     navigate(tab: Tab, address: string): void,
     goBack(tab: Tab): void,
@@ -26,10 +28,18 @@ export type AgentBrowser = {
 export type AgentModel = {
     createClient(): ModelClient | null,
     readonly coordinates: CoordinateMode,
-    readonly approval: ApprovalMode
+    readonly approval: ApprovalMode,
+    /** Whether typing includes the slips a person makes and corrects */
+    readonly typingMistakes: boolean,
+    /** More to tell the model, such as the skills the user taught it. Read at each step */
+    guidance?(): string
 };
 
-type Outcome = {text: string, image?: Screenshot, look?: boolean};
+type Outcome = {text: string, image?: Screenshot, frames?: Screenshot[], look?: boolean};
+
+/** Actions that should change what's on screen. When they don't, the model is told */
+const visibleTools = new Set(["click", "drag", "scroll", "type_text", "press_key", "go_to", "go_back"]);
+const framesToWatch = 4;
 
 const maxSteps = 80;
 /** Older screenshots are dropped from requests, which keeps them small. The model still has its own notes on them */
@@ -53,6 +63,10 @@ export class AgentRunner {
     private popup: Tab | null = null;
     /** Size of the latest full screenshot, which the model's positions refer to */
     private view: {width: number, height: number} | null = null;
+    /** The latest full screenshot, to notice an action that changed nothing */
+    private lastShot: Buffer | null = null;
+    /** How many times in a row the same action left the page as it was */
+    private repeats = {call: "", count: 0};
 
     public constructor(settings: AgentModel, browser: AgentBrowser, onChange: () => void) {
         this.settings = settings;
@@ -73,8 +87,20 @@ export class AgentRunner {
         return this.abort != null;
     }
 
+    /** The last thing the user asked and the answer it got, for saving as an example. Null while working, or before any answer */
+    public get lastExchange() {
+        const answer = this.items.findLastIndex((item) => item.type === "assistant");
+        const question = this.items.slice(0, answer).findLast((item) => item.type === "user");
+        return this.abort != null || answer === -1 || question == null ? null : {prompt: question.text, answer: this.items[answer]!.text};
+    }
+
+    /** The tab the agent is in while it works */
+    public get currentTab() {
+        return this.tab;
+    }
+
     /** Works on a request until it's done. Returns the final answer, or null when it stopped before that */
-    public async send(text: string): Promise<string | null> {
+    public async send(text: string, context = ""): Promise<string | null> {
         const message = text.trim();
         if (message === "" || this.abort != null)
             return null;
@@ -83,7 +109,8 @@ export class AgentRunner {
         this.abort = abort;
         this.allowRest = false;
         this.add({type: "user", text: message});
-        this.turns.push({role: "user", text: `${message}\n\n${this.describeTabs()}`});
+        // The context is for the model only: what was looked up for this message. The chat shows the message as typed
+        this.turns.push({role: "user", text: `${message}${context}\n\n${this.describeTabs()}`});
 
         try {
             return await this.run(abort.signal);
@@ -144,7 +171,7 @@ export class AgentRunner {
                 throw new Error("Connect a model in Settings first.");
 
             const reply = await client.reply({
-                system: systemPrompt(this.settings.coordinates), turns: keepLatestImages(turns), tools, signal
+                system: systemPrompt(this.settings.coordinates) + (this.settings.guidance?.() ?? ""), turns: keepLatestImages(turns), tools, signal
             });
             signal.throwIfAborted();
             turns.push(reply);
@@ -199,14 +226,25 @@ export class AgentRunner {
             if (call.name !== "ask_user" && call.name !== "request_approval")
                 item = this.add({type: "action", text: label, status: "running"});
 
+            const before = this.lastShot;
             const outcome = await this.perform(call, signal);
-            const notice = this.page?.takeFileChooserNotice()
+            let notice = this.page?.takeFileChooserNotice()
                 ? " The page tried to open a file picker, which you can't use. Ask the user to choose the file themselves."
                 : "";
+            // The page stands still while it shows a message, so there's nothing new to see until the user answers it
+            const isWaiting = this.tab?.dialog != null;
+            if (isWaiting)
+                notice += " The page opened a message box and waits for an answer, which only the user can give. Use ask_user to ask them.";
+
             // With several actions in one reply, only the last needs a new look
-            const image = outcome.look && isLast ? await this.look() : outcome.image;
+            const image = outcome.look && isLast && !isWaiting ? await this.look() : outcome.image;
+            if (outcome.look && isLast && !isWaiting && visibleTools.has(call.name))
+                notice += this.noteIfUnchanged(call, before, image);
+
             this.update(item, "done");
-            return {...result, text: `${outcome.text}${notice}${outcome.look ? `\n${this.describeTabs()}` : ""}`, image};
+            return {
+                ...result, text: `${outcome.text}${notice}${outcome.look ? `\n${this.describeTabs()}` : ""}`, image, frames: outcome.frames
+            };
         } catch (error) {
             this.update(item, "failed");
             signal.throwIfAborted();
@@ -260,7 +298,7 @@ export class AgentRunner {
             }
             case "type_text": {
                 const page = await this.enterPage();
-                await page.type(values.string("text"), signal);
+                await page.type(values.string("text"), signal, this.settings.typingMistakes);
                 if (values.boolean("press_enter")) {
                     await sleep(180, signal);
                     await page.press("Enter", signal);
@@ -282,6 +320,14 @@ export class AgentRunner {
                 await this.enterPage();
                 await sleep(Math.min(20, Math.max(0, values.number("seconds"))) * 1000, signal);
                 return {text: "Waited.", look: true};
+            case "watch": {
+                const page = await this.enterPage();
+                const frames = await page.watch(Math.min(6, Math.max(1, values.number("seconds", 3))), framesToWatch, signal);
+                const latest = frames.pop()!;
+                this.view = {width: latest.width, height: latest.height};
+                this.lastShot = latest.sample ?? null;
+                return {text: `${framesToWatch} pictures over that time, oldest first. The last is the page now.`, image: latest, frames};
+            }
             case "go_to": {
                 await this.enterPage();
                 this.browser.navigate(this.tab!, values.string("address"));
@@ -294,7 +340,7 @@ export class AgentRunner {
                 await this.settle(signal);
                 return {text: "Went back.", look: true};
             case "open_tab":
-                await this.enterTab(this.browser.openTab(values.string("address")));
+                await this.enterTab(this.browser.openTab(values.string("address"), this.tab));
                 await this.settle(signal);
                 return {text: "Opened a new tab.", look: true};
             case "switch_tab":
@@ -359,7 +405,7 @@ export class AgentRunner {
     private async enterPage() {
         if (this.page == null || this.tab == null) {
             const tab = this.browser.activeTab();
-            await this.enterTab(tab ?? this.browser.openTab("about:blank"));
+            await this.enterTab(tab ?? this.browser.openTab("about:blank", null));
         }
 
         return this.page!;
@@ -402,7 +448,22 @@ export class AgentRunner {
         const page = await this.enterPage();
         const image = await page.screenshot();
         this.view = {width: image.width, height: image.height};
+        this.lastShot = image.sample ?? null;
         return image;
+    }
+
+    /** Tells the model when its action left the page exactly as it was, and more firmly when it keeps trying the same thing */
+    private noteIfUnchanged(call: ToolCall, before: Buffer | null, image: Screenshot | undefined) {
+        const key = JSON.stringify([call.name, call.arguments]);
+        if (!looksTheSame(before ?? undefined, image?.sample)) {
+            this.repeats = {call: key, count: 0};
+            return "";
+        }
+
+        this.repeats = {call: key, count: this.repeats.call === key ? this.repeats.count + 1 : 1};
+        return this.repeats.count >= 2
+            ? " The page still looks exactly the same. This isn't working, so stop repeating it: try a different way, or tell the user what's in the way."
+            : " The page looks exactly the same as before, so this may have done nothing. Check before you go on.";
     }
 
     private async settle(signal: AbortSignal) {
@@ -480,11 +541,14 @@ export function keepLatestImages(turns: Turn[]): Turn[] {
             return {
                 role: "tool",
                 results: turn.results.toReversed()
-                    .map(({image, ...result}) => {
+                    .map(({image, frames, ...result}) => {
                         if (image == null)
                             return result;
 
-                        return remaining-- > 0 ? {...result, image} : {...result, text: `${result.text}\n(Older screenshot removed)`};
+                        if (remaining-- <= 0)
+                            return {...result, text: `${result.text}\n(Older screenshot removed)`};
+
+                        return frames == null ? {...result, image} : {...result, image, frames};
                     })
                     .toReversed()
             };
@@ -510,6 +574,7 @@ export function describeCall({name, arguments: given}: ToolCall) {
         case "type_text": return `Type “${short(values.text)}”${values.press_enter === true ? " and press Enter" : ""}`;
         case "press_key": return `Press ${short(values.keys)}`;
         case "wait": return "Wait";
+        case "watch": return "Watch the page";
         case "go_to": return `Go to ${short(values.address)}`;
         case "go_back": return "Go back";
         case "open_tab": return `Open ${short(values.address)} in a new tab`;

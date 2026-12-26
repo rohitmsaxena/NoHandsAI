@@ -104,3 +104,33 @@ it("checks what models send", () => {
     expect(() => values.string("text")).toThrow();
     expect(() => new ToolArguments(null).number("x")).toThrow();
 });
+
+it("sends each provider only the settings it takes", async () => {
+    const options = {effort: "low", maxTokens: 900, temperature: 0.2} as const;
+    const reply = [200, {content: [{type: "text", text: "Hi"}], output: [], choices: [{message: {content: "Hi"}}]}] as [number, unknown];
+
+    const anthropic = fakeFetch(reply);
+    await createAnthropicClient(anthropic, "https://api.anthropic.com/v1", "key", "claude-x").reply({system: "S", turns, tools: [], signal, options});
+    expect(bodyOf(anthropic)).toMatchObject({max_tokens: 900, output_config: {effort: "low"}});
+    // Current Anthropic models refuse a temperature
+    expect(bodyOf(anthropic)).not.toHaveProperty("temperature");
+
+    const reasoner = fakeFetch(reply);
+    await createOpenAiClient(reasoner, "https://api.openai.com/v1", "key", "gpt-5").reply({system: "S", turns, tools: [], signal, options});
+    expect(bodyOf(reasoner)).toMatchObject({max_output_tokens: 900, reasoning: {effort: "low"}});
+    expect(bodyOf(reasoner)).not.toHaveProperty("temperature");
+
+    const plain = fakeFetch(reply);
+    await createOpenAiClient(plain, "https://api.openai.com/v1", "key", "gpt-4.1").reply({system: "S", turns, tools: [], signal, options});
+    expect(bodyOf(plain)).toMatchObject({max_output_tokens: 900, temperature: 0.2});
+    expect(bodyOf(plain)).not.toHaveProperty("reasoning");
+
+    const local = fakeFetch(reply);
+    await createCompatibleClient(local, "http://localhost:1/v1", "", "m").reply({system: "S", turns, tools: [], signal, options});
+    expect(bodyOf(local)).toMatchObject({max_tokens: 900, temperature: 0.2});
+
+    // Without settings, nothing extra is sent
+    const untouched = fakeFetch(reply);
+    await createCompatibleClient(untouched, "http://localhost:1/v1", "", "m").reply({system: "S", turns, tools: [], signal});
+    expect(Object.keys(bodyOf(untouched)).toSorted()).toEqual(["messages", "model", "stream"]);
+});

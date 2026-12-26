@@ -1,3 +1,4 @@
+import {isOpenAiReasoner} from "../../../shared/workflow.ts";
 import {requestJson} from "./http.ts";
 import type {Fetch, ModelClient, ToolCall, Turn} from "./types.ts";
 import type {Screenshot} from "../page.ts";
@@ -19,10 +20,10 @@ export async function listOpenAiModels(fetch: Fetch, baseUrl: string, apiKey: st
 /** Uses the Responses API, which keeps a model's reasoning between steps */
 export function createOpenAiClient(fetch: Fetch, baseUrl: string, apiKey: string, model: string): ModelClient {
     const source = `openai/${model}`;
-    const reasons = /^(o\d|gpt-([5-9]|\d\d))/.test(model);
+    const reasons = isOpenAiReasoner(model);
 
     return {
-        async reply({system, turns, tools, signal}) {
+        async reply({system, turns, tools, signal, options}) {
             const response = await requestJson(fetch, `${baseUrl}/responses`, {
                 headers: headers(apiKey),
                 signal,
@@ -31,6 +32,9 @@ export function createOpenAiClient(fetch: Fetch, baseUrl: string, apiKey: string
                     instructions: system,
                     // Screenshots can be private, so nothing is kept on OpenAI's side for later requests
                     store: false,
+                    ...(options?.maxTokens == null ? {} : {"max_output_tokens": options.maxTokens}),
+                    ...(options?.effort == null || !reasons ? {} : {reasoning: {effort: options.effort}}),
+                    ...(options?.temperature == null || reasons ? {} : {temperature: options.temperature}),
                     ...(reasons ? {include: ["reasoning.encrypted_content"]} : {}),
                     ...(tools.length === 0 ? {} : {tools: tools.map((tool) => ({type: "function", strict: false, ...tool}))}),
                     input: turns.flatMap((turn) => toItems(turn, source))
@@ -85,7 +89,7 @@ function toItems(turn: Turn, source: string): unknown[] {
         "call_id": result.callId,
         output: [
             {type: "input_text", text: result.text},
-            ...(result.image == null ? [] : [toImage(result.image)])
+            ...[...result.frames ?? [], ...(result.image == null ? [] : [result.image])].map(toImage)
         ]
     }));
 }

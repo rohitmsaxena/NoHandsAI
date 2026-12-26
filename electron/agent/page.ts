@@ -1,4 +1,4 @@
-import {type Point, mousePath, scrollTicks, sleep, splitCharacters, typingDelay} from "./human.ts";
+import {type Point, mousePath, scrollTicks, sleep, typingPlan} from "./human.ts";
 import {type Key, keyForCharacter, macEditingCommand, type Modifier, modifierBits, modifierKeys, parseKeys} from "./keys.ts";
 import type {NativeImage, WebContents} from "electron";
 
@@ -7,8 +7,24 @@ export type Screenshot = {
     data: string,
     mediaType: "image/jpeg",
     width: number,
-    height: number
+    height: number,
+    /** A tiny copy of the picture, to tell whether the page changed. Never sent to a model */
+    sample?: Buffer
 };
+
+/** True when two pictures of a page show the same thing, allowing for a blinking text cursor and the like */
+export function looksTheSame(a: Buffer | undefined, b: Buffer | undefined) {
+    if (a == null || b == null || a.length !== b.length || a.length === 0)
+        return false;
+
+    let different = 0;
+    for (let index = 0; index < a.length; index++) {
+        if (Math.abs(a[index]! - b[index]!) > 24)
+            different++;
+    }
+
+    return different / a.length < 0.002;
+}
 
 export type MouseButton = "left" | "right" | "middle";
 
@@ -192,12 +208,27 @@ export class AgentPage {
         }
     }
 
-    /** Types into whatever has focus, one character at a time */
-    public async type(text: string, signal: AbortSignal) {
-        const characters = splitCharacters(text);
+    /** Types into whatever has focus, one character at a time, correcting the slips a person would make */
+    public async type(text: string, signal: AbortSignal, mistakes = true) {
+        const backspace = parseKeys("Backspace", this.isMac)!;
+        // Nothing is mistyped where a wrong character could do harm or can't be seen: password, code and card fields, and
+        // frames, whose fields can't be told apart from here. This looks at what kind of field has focus. Models never get it
+        const field = mistakes
+            ? await withTimeout(this.contents.executeJavaScript(`(() => {
+                const field = document.activeElement;
+                return field == null ? "" : field.tagName === "IFRAME" ? "frame"
+                    : [field.getAttribute("type"), field.getAttribute("autocomplete"), field.getAttribute("inputmode")].join(" ");
+            })()`)).catch(() => "frame")
+            : "";
+        if (/password|frame|one-time-code|cc-/i.test(String(field)))
+            mistakes = false;
 
-        for (const [index, character] of characters.entries()) {
-            await sleep(typingDelay(characters[index - 1], characters.length), signal);
+        for (const {key: character, delay} of typingPlan(text, {mistakes})) {
+            await sleep(delay, signal);
+            if (character === "Backspace") {
+                await this.pressKey(backspace.key, [], signal);
+                continue;
+            }
 
             const press = keyForCharacter(character);
             if (press == null)
@@ -219,6 +250,17 @@ export class AgentPage {
     }
 
     /** Waits for loading to finish, and then a moment for the page to draw */
+    /** Pictures of the page over a few seconds, for things that move. The last one is the page as it is now */
+    public async watch(seconds: number, count: number, signal: AbortSignal) {
+        const frames = [await this.screenshot()];
+        for (let frame = 1; frame < count; frame++) {
+            await sleep((seconds * 1000) / (count - 1), signal);
+            frames.push(await this.screenshot());
+        }
+
+        return frames;
+    }
+
     public async settle(signal: AbortSignal) {
         await sleep(350, signal);
         const deadline = Date.now() + 10_000;
@@ -316,7 +358,8 @@ function random(min: number, max: number) {
 
 function encode(image: NativeImage): Screenshot {
     const {width, height} = image.getSize();
-    return {data: image.toJPEG(82).toString("base64"), mediaType: "image/jpeg", width, height};
+    const sample = image.resize({width: 96, quality: "good"}).toBitmap();
+    return {data: image.toJPEG(82).toString("base64"), mediaType: "image/jpeg", width, height, sample};
 }
 
 function withTimeout<T>(promise: Promise<T>) {

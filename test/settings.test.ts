@@ -95,3 +95,26 @@ it("offers downloaded models without connecting, and points Qwen3-VL at a grid",
     settings.syncDownloaded();
     expect(settings.describe().activeProvider).toBeNull();
 });
+
+it("learns which effort levels each Anthropic model takes, and leaves out settings a model doesn't take", async () => {
+    const supported = {supported: true};
+    fetch.mockImplementation(async () => new Response(JSON.stringify({data: [
+        {id: "thinker", capabilities: {effort: {supported: true, low: supported, high: supported, max: {supported: false}}}},
+        {id: "plain", capabilities: {effort: {supported: false}}}
+    ]})));
+    const settings = create();
+    await settings.connect("anthropic", {apiKey: "sk-secret"});
+    expect(settings.describe().providers.anthropic.efforts).toEqual({thinker: ["low", "high"]});
+
+    const sent = async (model: string) => {
+        fetch.mockClear();
+        fetch.mockImplementation(async () => new Response(JSON.stringify({content: [{type: "text", text: "Hi"}]})));
+        await settings.createClientFor("anthropic", model, {effort: "high", temperature: 1})!
+            .reply({system: "", turns: [], tools: [], signal: new AbortController().signal});
+        return JSON.parse(fetch.mock.calls[0]![1].body as string);
+    };
+    expect(await sent("thinker")).toMatchObject({output_config: {effort: "high"}});
+    expect(await sent("plain")).not.toHaveProperty("output_config");
+    expect(await sent("plain")).not.toHaveProperty("temperature");
+    fetch.mockImplementation(async () => new Response(JSON.stringify({data: [{id: "a"}, {id: "qwen3-vl"}]})));
+});

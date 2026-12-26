@@ -1,13 +1,13 @@
 import {expect, it, vi} from "vitest";
 import {maskPatterns} from "../electron/workflows/mask.ts";
-import {WorkflowRunner} from "../electron/workflows/runner.ts";
-import {leavesComputer, pageInput, parseWorkflow, requestInput, type Workflow, type WorkflowStep} from "../shared/workflow.ts";
+import {readRoutes, WorkflowRunner} from "../electron/workflows/runner.ts";
+import {leavesComputer, pageInput, parseWorkflow, requestInput, sortSteps, type Workflow, type WorkflowStep} from "../shared/workflow.ts";
 import type {ModelReply, ModelRequest} from "../electron/agent/providers/types.ts";
 import type {ProviderId} from "../shared/types.ts";
 
 const image = {data: "QUJD", mediaType: "image/jpeg", width: 1, height: 1} as const;
 const step = (id: string, provider: ProviderId, inputs: string[], more: Partial<WorkflowStep> = {}): WorkflowStep => ({
-    id, name: id, kind: "read", provider, model: "m", instructions: `Do ${id}`, inputs, review: false, mask: false, ...more
+    id, name: id, kind: "read", provider, model: "m", instructions: `Do ${id}`, inputs, review: false, mask: false, options: {}, conditions: {}, skills: [], lookup: false, ...more
 });
 const workflow = (...steps: WorkflowStep[]): Workflow => ({id: "w", name: "W", steps});
 
@@ -21,8 +21,9 @@ function create(reply: (provider: ProviderId, request: ModelRequest) => Promise<
             }
         }),
         coordinatesFor: () => "pixels",
-        approval: "risky"
-    }, null as never, async () => image, () => undefined);
+        approval: "risky",
+        typingMistakes: true
+    }, async () => image, () => undefined);
     return {runner, sent};
 }
 const statuses = (runner: WorkflowRunner) => runner.describe()!.steps.map(({status}) => status);
@@ -128,4 +129,67 @@ it("knows which models send data away", () => {
     expect(leavesComputer("local", "http://localhost:11434/v1", "gpt-oss:120b-cloud")).toBe(true);
     expect(leavesComputer("local", "http://192.168.1.50:11434/v1", "qwen3-vl")).toBe(true);
     expect(leavesComputer("anthropic", "https://api.anthropic.com/v1", "claude")).toBe(true);
+});
+
+it("follows only the arrows whose condition the result meets", async () => {
+    const graph = workflow(
+        step("sort", "local", [requestInput]),
+        step("refund", "anthropic", ["sort"], {conditions: {sort: "The customer asks for money back"}}),
+        step("praise", "openai", ["sort"], {conditions: {sort: "The customer is happy"}}),
+        step("log", "local", ["sort"]),
+        step("close", "local", ["refund", "praise"])
+    );
+    const {runner, sent} = create((provider, {system, turns}) => {
+        // The step's own model is asked which way to go, with its result and the conditions
+        if (system.includes("where an automatic workflow goes next")) {
+            expect(provider).toBe("local");
+            expect(JSON.stringify(turns)).toContain("1. The customer asks for money back");
+            return {text: "1: yes\n2: no"};
+        }
+        return {text: `${provider} answered`};
+    });
+    await runner.run(graph, "I want my money back");
+
+    expect(statuses(runner)).toEqual(["done", "done", "skipped", "done", "done"]);
+    expect(runner.describe()).toMatchObject({status: "done", steps: [{followed: ["log", "refund"]}, {followed: ["close"]}, {followed: []}, {}, {}]});
+    // The step that no arrow led to never saw anything, and the last step got only the result that came its way
+    expect(sent.some(({provider}) => provider === "openai")).toBe(false);
+    const last = sent.at(-1)!.text;
+    expect(last).toContain("anthropic answered");
+    expect(last).not.toContain("money back");
+});
+
+it("skips everything after a fork when no condition is met, without calling that a failure", async () => {
+    const graph = workflow(
+        step("a", "local", [requestInput]),
+        step("b", "anthropic", ["a"], {conditions: {a: "It mentions a deadline"}}),
+        step("c", "anthropic", ["b"])
+    );
+    const {runner, sent} = create((_provider, {system}) => ({text: system.includes("goes next") ? "none" : "ok"}));
+    await runner.run(graph, "x");
+    expect(statuses(runner)).toEqual(["done", "skipped", "skipped"]);
+    expect(runner.describe()!.status).toBe("done");
+    expect(sent.some(({provider}) => provider === "anthropic")).toBe(false);
+});
+
+it("keeps conditions only for arrows that exist, and sorts steps so arrows point forward", () => {
+    const parsed = parseWorkflow(workflow(
+        step("a", "local", [requestInput], {conditions: {b: "from later", [requestInput]: "not a step"}, position: {x: 12.4, y: -5}}),
+        step("b", "local", ["a"], {conditions: {a: " When it is long ", gone: "x"}})
+    ), ["local"])!;
+    expect(parsed.steps.map(({conditions}) => conditions)).toEqual([{}, {a: " When it is long "}]);
+    expect(parsed.steps[0]!.position).toEqual({x: 12, y: 0});
+
+    const [a, b, c] = [step("a", "local", ["c"]), step("b", "local", ["a"]), step("c", "local", [requestInput])];
+    expect(sortSteps([a, b, c])!.map(({id}) => id)).toEqual(["c", "a", "b"]);
+    expect(sortSteps([step("a", "local", ["b"]), step("b", "local", ["a"])])).toBeNull();
+});
+
+it("reads a model's answer about which arrows to follow, in the forms models give it", () => {
+    expect(readRoutes("1: no\n2: yes")).toEqual([2]);
+    expect(readRoutes("1. **Yes**\n2) No\n3 - true")).toEqual([1, 3]);
+    expect(readRoutes("1: no\n2: no")).toEqual([]);
+    expect(readRoutes("1, 3")).toEqual([1, 3]);
+    expect(readRoutes("None of them.")).toEqual([]);
+    expect(readRoutes("")).toEqual([]);
 });
