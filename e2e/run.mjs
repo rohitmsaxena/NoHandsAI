@@ -1037,6 +1037,92 @@ await test("draws a workflow: boxes for models, arrows between them, and a condi
     await sidebar.evaluate((workflowId) => window.nohands.call("removeWorkflow", [workflowId]), id);
 });
 
+await test("teaches the model with a skill, a document and corrected answers", async () => {
+    await sidebar.evaluate(() => window.nohands.call("selectProvider", ["local"]));
+    await startOver();
+    await goTo("Teach");
+
+    // A skill, which the agent uses
+    await sidebar.getByRole("button", {name: "New skill"}).click();
+    await sidebar.getByLabel("Skill name").fill("Our tone");
+    await sidebar.getByLabel("When it applies").fill("Replies to customers");
+    await sidebar.getByLabel("What the model should do").fill("Sign off with: Warmly, the kettle team.");
+    await sidebar.getByLabel("The agent in the chat uses this skill").check();
+    await sidebar.getByRole("button", {name: "Save skill"}).click();
+    await sidebar.getByText("Replies to customers, used by the agent").waitFor();
+
+    // A document, picked with the system's file dialog, to look things up in
+    const handbook = path.join(profile, "handbook.txt");
+    // Long enough to be several passages, so that only the fitting one is looked up
+    const filler = " Ask the shop when in doubt, and keep the receipt with the box.".repeat(6);
+    fs.writeFileSync(handbook, `Refunds\n\nA kettle may be returned within 30 days. The refund arrives within five working days.${filler}\n\n` +
+        `Warranty\n\nEvery kettle has a two year warranty, which doesn't cover limescale.${filler}`);
+    await app.evaluate(({dialog}, file) => {
+        dialog.showOpenDialog = async () => ({canceled: false, filePaths: [file]});
+    }, handbook);
+    await sidebar.getByRole("button", {name: "Add a text file"}).click();
+    await sidebar.getByText("handbook.txt").waitFor();
+    await sidebar.getByLabel("The agent in the chat looks things up in these").click();
+    await until(async () => (await agent()).teach.agentLookup, "lookup on");
+    await capture("teach");
+
+    // The chat's model gets the skill and the passage that fits. The chat itself shows only what was typed
+    await goTo("Agent");
+    await ask("How long does a refund take?", ["About a week."]);
+    let sent = JSON.stringify(requests.at(-1).messages);
+    assert.match(sent, /Warmly, the kettle team/);
+    assert.match(sent, /refund arrives within five working days/);
+    assert.doesNotMatch(sent, /two year warranty/, "a passage that doesn't fit was sent along");
+    assert.equal((await agent()).items.find((item) => item.type === "user").text, "How long does a refund take?");
+
+    // A corrected answer is kept, and shown to the model when something similar is asked
+    await sidebar.getByRole("button", {name: "Correct it"}).click();
+    await sidebar.getByLabel("The answer as it should be").fill("A refund takes five working days.");
+    await sidebar.getByRole("button", {name: "Save correction"}).click();
+    await sidebar.getByText("Saved your correction.").waitFor();
+    assert.deepEqual((await agent()).teach.examples.map((example) => [example.label, example.answer, example.corrected]),
+        [["Chat", "A refund takes five working days.", true]]);
+    await ask("How long will my refund take?", ["Five working days."]);
+    sent = JSON.stringify(requests.at(-1).messages);
+    assert.match(sent, /Answers the user approved before.*A refund takes five working days\./);
+    await sidebar.getByRole("button", {name: "Good answer"}).click();
+    await sidebar.getByText("Saved as a good answer.").waitFor();
+
+    // A workflow step is given the skill and the lookup by ticking them
+    await goTo("Workflows");
+    await sidebar.getByRole("button", {name: /^Start empty/}).click();
+    await sidebar.getByLabel("Instructions").fill("Reply to the customer.");
+    await sidebar.getByLabel("Skill: Our tone").check();
+    await sidebar.getByLabel("Look things up in my documents").check();
+    plan = ["You can return it within 30 days."];
+    await sidebar.getByRole("textbox", {name: "Your text"}).fill("Can I return my kettle? What about the warranty and limescale?");
+    await sidebar.getByRole("button", {name: "Run", exact: true}).click();
+    await sidebar.getByText("Finished").waitFor({timeout: 30_000});
+    sent = JSON.stringify(requests.at(-1).messages);
+    assert.match(sent, /Warmly, the kettle team/);
+    assert.match(sent, /From the user's documents.*two year warranty/);
+    await sidebar.getByRole("button", {name: "Good answer"}).click();
+    await until(async () => (await agent()).teach.examples.length === 3, "the step's example");
+    await sidebar.getByRole("button", {name: "Close"}).click();
+    const {id} = (await agent()).workflows.list.find((item) => item.name === "New workflow");
+    await sidebar.getByLabel("All workflows").click();
+    await wait(600);
+    await sidebar.evaluate((workflowId) => window.nohands.call("removeWorkflow", [workflowId]), id);
+
+    // What was taught is listed, and can be taken away again
+    await goTo("Teach");
+    await sidebar.getByText("New workflow: Step 1").waitFor();
+    await capture("teach-examples");
+    for (const example of (await agent()).teach.examples) await sidebar.evaluate((exampleId) => window.nohands.call("removeExample", [exampleId]), example.id);
+    await sidebar.getByRole("button", {name: "Delete Our tone"}).click();
+    await sidebar.getByRole("button", {name: "Remove handbook.txt"}).click();
+    await until(async () => {
+        const {teach} = await agent();
+        return teach.skills.length + teach.documents.length + teach.examples.length === 0;
+    }, "everything removed");
+    await goTo("Agent");
+});
+
 await test("keeps the last edit when leaving, and doesn't bring back a deleted workflow", async () => {
     await goTo("Workflows");
     await sidebar.getByRole("button", {name: /^Mixed/}).click();

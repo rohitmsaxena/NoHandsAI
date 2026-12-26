@@ -30,7 +30,9 @@ export type AgentModel = {
     readonly coordinates: CoordinateMode,
     readonly approval: ApprovalMode,
     /** Whether typing includes the slips a person makes and corrects */
-    readonly typingMistakes: boolean
+    readonly typingMistakes: boolean,
+    /** More to tell the model, such as the skills the user taught it. Read at each step */
+    guidance?(): string
 };
 
 type Outcome = {text: string, image?: Screenshot, frames?: Screenshot[], look?: boolean};
@@ -85,13 +87,20 @@ export class AgentRunner {
         return this.abort != null;
     }
 
+    /** The last thing the user asked and the answer it got, for saving as an example. Null while working, or before any answer */
+    public get lastExchange() {
+        const answer = this.items.findLastIndex((item) => item.type === "assistant");
+        const question = this.items.slice(0, answer).findLast((item) => item.type === "user");
+        return this.abort != null || answer === -1 || question == null ? null : {prompt: question.text, answer: this.items[answer]!.text};
+    }
+
     /** The tab the agent is in while it works */
     public get currentTab() {
         return this.tab;
     }
 
     /** Works on a request until it's done. Returns the final answer, or null when it stopped before that */
-    public async send(text: string): Promise<string | null> {
+    public async send(text: string, context = ""): Promise<string | null> {
         const message = text.trim();
         if (message === "" || this.abort != null)
             return null;
@@ -100,7 +109,8 @@ export class AgentRunner {
         this.abort = abort;
         this.allowRest = false;
         this.add({type: "user", text: message});
-        this.turns.push({role: "user", text: `${message}\n\n${this.describeTabs()}`});
+        // The context is for the model only: what was looked up for this message. The chat shows the message as typed
+        this.turns.push({role: "user", text: `${message}${context}\n\n${this.describeTabs()}`});
 
         try {
             return await this.run(abort.signal);
@@ -161,7 +171,7 @@ export class AgentRunner {
                 throw new Error("Connect a model in Settings first.");
 
             const reply = await client.reply({
-                system: systemPrompt(this.settings.coordinates), turns: keepLatestImages(turns), tools, signal
+                system: systemPrompt(this.settings.coordinates) + (this.settings.guidance?.() ?? ""), turns: keepLatestImages(turns), tools, signal
             });
             signal.throwIfAborted();
             turns.push(reply);

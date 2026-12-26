@@ -57,6 +57,16 @@ For each step you choose what it gets: your text, a picture of the open page, or
 
 A step can also wait for you to check and edit its result, and mask emails, phone numbers, card numbers and similar without relying on a model. No model finds every personal detail, so keep the check on for anything sensitive.
 
+## Teach your model
+
+The Teach tab is for making the model you already use better at your work. It works the same with every model, downloaded or hosted, and doesn't change the model itself.
+
+- **Skills** are know-how you write once, such as your tone or the steps of a task. Tick a skill on a workflow step, or let the agent in the chat use it. Its text is added to what the model is told.
+- **Documents** are text files the model can look things up in. For each question, the few passages that fit are found by the words they share, and only those are given to the model. No model is needed to find them.
+- **Examples** are answers you marked as good or corrected, with "Good answer" and "Correct it" under an answer in the chat or in a workflow result. When the model does the same job again, it's shown the closest ones, so it copies their form and style. They can be saved as a JSONL file for training tools.
+
+Everything you teach is kept in files on this computer. A step's model gets a skill, passages or examples only when you turned them on for that step.
+
 ## Browser
 
 Tabs, address bar with search, back, forward, reload, bookmarks, zoom, find in page, downloads and a right-click menu. Open tabs and groups come back after a restart.

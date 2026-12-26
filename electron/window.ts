@@ -6,6 +6,7 @@ import {
     type ToolbarApi
 } from "../shared/types.ts";
 import {findProblem} from "../shared/workflow.ts";
+import {chatKey} from "../shared/teach.ts";
 import {homeUrl, isWebUrl} from "./browser/address.ts";
 import {Bookmarks} from "./browser/bookmarks.ts";
 import {setupContextMenu} from "./browser/contextMenu.ts";
@@ -19,6 +20,7 @@ import {AgentPage} from "./agent/page.ts";
 import {registerUi} from "./ipc.ts";
 import {readJson, writeJson} from "./store.ts";
 import {LocalEngine} from "./models/engine.ts";
+import {formatExamples, formatPassages, TeachLibrary} from "./teach/library.ts";
 import {Hub, type Probe} from "./models/hub.ts";
 import {ModelLibrary} from "./models/library.ts";
 import {WorkflowRunner} from "./workflows/runner.ts";
@@ -97,6 +99,7 @@ export class BrowserWindow {
     private findText = "";
     private readonly settings: AgentSettings;
     private readonly chats: Chats;
+    private readonly teach: TeachLibrary;
     private readonly sessionPath: string;
     private readonly library: ModelLibrary;
     private readonly engine: LocalEngine;
@@ -154,10 +157,25 @@ export class BrowserWindow {
             isReady: () => this.engine.isInstalled,
             use: (model, signal, request) => this.engine.use(model, signal, request)
         }, () => this.sendState());
-        this.chats = new Chats(this.tabs, this.settings, this.createChatHost(), () => this.sendState());
+        this.teach = new TeachLibrary(path.join(dataPath, "teach"), () => this.sendState());
+        const {settings, teach} = this;
+        // The agent in the chat works by the skills the user turned on for it
+        this.chats = new Chats(this.tabs, {
+            createClient: () => settings.createClient(),
+            get coordinates() {
+                return settings.coordinates;
+            },
+            get approval() {
+                return settings.approval;
+            },
+            get typingMistakes() {
+                return settings.typingMistakes;
+            },
+            guidance: () => teach.skillsText(teach.agentSkills)
+        }, this.createChatHost(), () => this.sendState());
         this.sessionPath = path.join(dataPath, "session.json");
         this.workflows = new WorkflowStore(path.join(dataPath, "workflows.json"));
-        this.workflowRunner = new WorkflowRunner(this.settings, () => this.captureActivePage(), () => this.sendState());
+        this.workflowRunner = new WorkflowRunner(this.settings, () => this.captureActivePage(), () => this.sendState(), this.teach);
 
         this.window.contentView.addChildView(this.toolbar);
         this.window.contentView.addChildView(this.sidebar);
@@ -425,6 +443,24 @@ export class BrowserWindow {
             setCoordinates: known((provider, mode) => this.settings.setCoordinates(provider, mode === "grid1000" || mode === "pixels" ? mode : "auto")),
             setApproval: (mode) => this.settings.setApproval(mode === "every" ? mode : "risky"),
             setTypingMistakes: (isOn) => this.settings.setTypingMistakes(isOn === true),
+            saveSkill: (json) => this.teach.saveSkill(String(json)),
+            removeSkill: (id) => this.teach.removeSkill(id),
+            addDocument: () => this.addDocument(),
+            removeDocument: (id) => this.teach.removeDocument(id),
+            setAgentLookup: (isOn) => this.teach.setAgentLookup(isOn === true),
+            saveStepExample: (stepId, answer) => {
+                const example = this.workflowRunner.exampleOf(stepId);
+                return this.saveExample(example, String(answer));
+            },
+            saveChatExample: (answer) => {
+                const exchange = this.chats.find(this.tabs.active)?.lastExchange;
+                return this.saveExample(exchange == null ? null : {
+                    ...exchange, key: chatKey, label: "Chat", instructions: "", model: this.settings.describe().providers[this.settings.describe().activeProvider ?? "local"].model
+                }, String(answer));
+            },
+            removeExample: (id) => this.teach.removeExample(id),
+            setUseExamples: (isOn) => this.teach.setUseExamples(isOn === true),
+            exportExamples: () => this.exportExamples(),
             setWide: (isWide) => {
                 if (this.isSidebarWide !== (isWide === true)) {
                     this.isSidebarWide = isWide === true;
@@ -434,7 +470,7 @@ export class BrowserWindow {
             send: (text) => {
                 const tab = this.tabs.active;
                 if (tab != null && !this.workflowRunner.isBusy && this.chats.busy == null)
-                    void this.chats.open(tab).send(String(text));
+                    void this.chats.open(tab).send(String(text), this.chatContext(String(text)));
             },
             stop: () => this.chats.find(this.tabs.active)?.stop(),
             reset: () => this.chats.reset(this.tabs.active),
@@ -505,6 +541,55 @@ export class BrowserWindow {
             throw new Error("There's no page open.");
 
         return await new AgentPage(contents, {x: 0, y: 0}, () => undefined, () => undefined).screenshot();
+    }
+
+    /** What's looked up for a chat message: passages from the user's documents, and answers they approved to similar questions */
+    private chatContext(text: string) {
+        const passages = this.teach.agentLooksThingsUp ? this.teach.lookUp(text) : [];
+        const examples = this.teach.examplesFor(chatKey, text);
+        return (passages.length === 0 ? "" : `\n\nFrom the user's documents, which may help:\n\n${formatPassages(passages)}`) +
+            (examples.length === 0 ? "" : `\n\nAnswers the user approved before. Answer in the same form and style:\n\n${formatExamples(examples)}`);
+    }
+
+    private saveExample(
+        example: {key: string, label: string, instructions: string, prompt: string, answer: string, model: string} | null, answer: string
+    ): Result<null> {
+        const text = answer.trim();
+        if (example == null || text === "")
+            return {ok: false, error: "There's no finished answer to save."};
+
+        this.teach.saveExample({...example, answer: text, corrected: text !== example.answer.trim()});
+        return {ok: true, value: null};
+    }
+
+    private async addDocument(): Promise<Result<null>> {
+        const picked = await this.pickFile();
+        if (!picked.ok || picked.value == null)
+            return picked.ok ? {ok: true, value: null} : picked;
+
+        try {
+            this.teach.addDocument(picked.value.name, picked.value.text);
+            return {ok: true, value: null};
+        } catch (error) {
+            return {ok: false, error: (error as Error).message};
+        }
+    }
+
+    private async exportExamples(): Promise<Result<number>> {
+        const count = this.teach.describe().examples.length;
+        const {filePath} = await dialog.showSaveDialog(this.window, {
+            defaultPath: "nohandsai-examples.jsonl", filters: [{name: "JSON Lines", extensions: ["jsonl"]}]
+        });
+        if (filePath == null || filePath === "")
+            return {ok: true, value: 0};
+
+        try {
+            await fs.writeFile(filePath, `${this.teach.exportExamples()}\n`);
+            return {ok: true, value: count};
+        } catch (error) {
+            console.error("Could not save the examples", error);
+            return {ok: false, error: "The file couldn't be saved there."};
+        }
     }
 
     private async pickFile(): Promise<Result<AttachedFile | null>> {
@@ -755,7 +840,8 @@ export class BrowserWindow {
             busyElsewhere: this.chats.busy != null && this.chats.busy.runner !== this.chats.find(active) ? this.chats.describeBusy() : null,
             settings: this.settings.describe(),
             library: {...this.library.describe(), hasEngine: this.engine.isInstalled, loadedModels: this.engine.loadedModels},
-            workflows: {list: this.workflows.list, run: this.workflowRunner.describe()}
+            workflows: {list: this.workflows.list, run: this.workflowRunner.describe()},
+            teach: this.teach.describe()
         };
     }
 

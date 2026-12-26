@@ -31,6 +31,8 @@
 - API keys stay in the main process
 - The agent sees pages only through screenshots. Don't give models page content or structure
 - A workflow step's model may only be sent that step's own inputs. `test/workflows.test.ts` checks this
+- Skills, document passages and saved examples reach a model only where the user turned them on: per workflow step, or for the chat.
+  `test/teach.test.ts` checks that another step doesn't get them
 - A chat's agent is only told about the tabs of the tab or group it's attached to (`electron/agent/chats.ts`)
 - Downloads are saved under a name without folders, so a page can't choose where a file lands
 - Don't let Electron's `net.fetch` follow redirects on requests with a token. It passes the token on to other servers

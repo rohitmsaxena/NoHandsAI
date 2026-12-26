@@ -40,7 +40,11 @@ export type WorkflowStep = {
      */
     conditions: Record<string, string>,
     /** Where the step sits on the canvas */
-    position?: {x: number, y: number}
+    position?: {x: number, y: number},
+    /** The skills this step works by. Their text is added to its instructions */
+    skills: string[],
+    /** Passages from the user's documents that fit this step's inputs are added to what it gets */
+    lookup: boolean
 };
 
 export const maxCondition = 1000;
@@ -86,6 +90,8 @@ export function parseWorkflow(value: any, providers: readonly string[]): Workflo
                 .filter(([from, text]) => from !== requestInput && from !== pageInput && earlier.has(from) && step.inputs.includes(from) &&
                     typeof text === "string" && text.trim() !== "")
                 .map(([from, text]) => [from, (text as string).slice(0, maxCondition)])),
+            skills: (Array.isArray(step.skills) ? step.skills : []).filter((skill: unknown) => isText(skill, 100)).slice(0, 20),
+            lookup: step.lookup === true,
             ...(Number.isFinite(step.position?.x) && Number.isFinite(step.position?.y)
                 ? {position: {x: Math.max(0, Math.round(step.position.x)), y: Math.max(0, Math.round(step.position.y))}}
                 : {})

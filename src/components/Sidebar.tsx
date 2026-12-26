@@ -4,7 +4,9 @@ import {createApi, useUiState} from "../lib/ui.ts";
 import {Icon} from "./Icon.tsx";
 import {Message, Request} from "./Message.tsx";
 import {Models} from "./Models.tsx";
+import {SaveExample} from "./SaveExample.tsx";
 import {Settings} from "./Settings.tsx";
+import {Teach} from "./Teach.tsx";
 import {Workflows} from "./Workflows.tsx";
 import "./Sidebar.css";
 import type {ChatAttachment, ProviderId, SidebarApi, SidebarUiState} from "../../shared/types.ts";
@@ -12,7 +14,7 @@ import type {ChatAttachment, ProviderId, SidebarApi, SidebarUiState} from "../..
 const api = createApi<SidebarApi>();
 const openLink = (url: string) => void api.openLink(url);
 
-const views = {agent: "Agent", workflows: "Workflows", models: "Models"} as const;
+const views = {agent: "Agent", workflows: "Workflows", models: "Models", teach: "Teach"} as const;
 type View = keyof typeof views | "settings";
 
 export function Sidebar() {
@@ -60,6 +62,7 @@ export function Sidebar() {
             }}
         />}
         {shown === "models" && <Models library={state.library} api={api} />}
+        {shown === "teach" && <Teach teach={state.teach} api={api} />}
         {shown === "workflows" && <Workflows
             state={state}
             api={api}
@@ -131,6 +134,11 @@ function Chat({state}: {state: SidebarUiState}) {
                 <p>It works from screenshots of the tab, which go to the model you picked. Close anything private first.</p>
             </div>}
             {state.items.map((item) => <Message key={item.id} item={item} onLink={openLink} />)}
+            {state.status === "idle" && state.items.at(-1)?.type === "assistant" && <SaveExample
+                key={state.items.at(-1)!.id}
+                answer={state.items.at(-1)!.text}
+                onSave={(answer) => api.saveChatExample(answer)}
+            />}
             {state.status === "running" && <div className="working"><span className="spinner" />Working</div>}
         </div>
         {state.pending != null && <Request

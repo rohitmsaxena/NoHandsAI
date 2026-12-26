@@ -1,5 +1,6 @@
 // Types shared by the main process and the two UI views (toolbar and sidebar).
 
+import type {TeachInfo} from "./teach.ts";
 import type {Effort, Workflow} from "./workflow.ts";
 
 export type TabInfo = {
@@ -226,7 +227,8 @@ export type SidebarUiState = AgentState & {
     busyElsewhere: string | null,
     settings: SettingsInfo,
     library: LibraryInfo,
-    workflows: WorkflowsInfo
+    workflows: WorkflowsInfo,
+    teach: TeachInfo
 };
 
 export type Result<Value> = {ok: true, value: Value} | {ok: false, error: string};
@@ -295,6 +297,21 @@ export type SidebarApi = {
     setCoordinates(provider: ProviderId, mode: CoordinateMode): void,
     setApproval(mode: ApprovalMode): void,
     setTypingMistakes(isOn: boolean): void,
+    /** The skill as JSON. Answers false when it isn't valid */
+    saveSkill(json: string): boolean,
+    removeSkill(id: string): void,
+    /** Lets the user pick a text file to look things up in */
+    addDocument(): Promise<Result<null>>,
+    removeDocument(id: string): void,
+    setAgentLookup(isOn: boolean): void,
+    /** Keeps a finished step's answer, as it is or as the user corrected it, to show the model next time */
+    saveStepExample(stepId: string, answer: string): Result<null>,
+    /** Keeps the chat's last answer the same way */
+    saveChatExample(answer: string): Result<null>,
+    removeExample(id: string): void,
+    setUseExamples(isOn: boolean): void,
+    /** Saves the examples as a file that training tools read. Answers how many were written */
+    exportExamples(): Promise<Result<number>>,
     /** Makes the sidebar wider, for the workflow drawing, or back to its usual width */
     setWide(isWide: boolean): void,
     send(text: string): void,

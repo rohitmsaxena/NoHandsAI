@@ -11,9 +11,11 @@ import {type Selection, WorkflowCanvas} from "./WorkflowCanvas.tsx";
 import {Icon} from "./Icon.tsx";
 import {Markdown} from "./Markdown.tsx";
 import {Message, Request} from "./Message.tsx";
+import {SaveExample} from "./SaveExample.tsx";
 import "./Models.css";
 import "./Workflows.css";
 import type {Remote} from "../lib/ui.ts";
+import type {TeachInfo} from "../../shared/teach.ts";
 
 type Api = Remote<SidebarApi>;
 
@@ -37,7 +39,14 @@ export function Workflows({state, api, onOpenSettings}: {state: SidebarUiState, 
     if (run != null)
         return <RunView run={run} settings={state.settings} api={api} />;
     if (draft != null)
-        return <Editor workflow={draft} settings={state.settings} api={api} onClose={() => setDraft(null)} onAddKey={onOpenSettings} />;
+        return <Editor
+            workflow={draft}
+            settings={state.settings}
+            teach={state.teach}
+            api={api}
+            onClose={() => setDraft(null)}
+            onAddKey={onOpenSettings}
+        />;
 
     return <div className="workflows">
         {list.map((workflow) => <button key={workflow.id} className="workflowRow" onClick={() => setDraft(workflow)}>
@@ -64,8 +73,8 @@ export function Workflows({state, api, onOpenSettings}: {state: SidebarUiState, 
     </div>;
 }
 
-function Editor({workflow: initial, settings, api, onClose, onAddKey}: {
-    workflow: Workflow, settings: SettingsInfo, api: Api, onClose(): void, onAddKey(provider: ProviderId): void
+function Editor({workflow: initial, settings, teach, api, onClose, onAddKey}: {
+    workflow: Workflow, settings: SettingsInfo, teach: TeachInfo, api: Api, onClose(): void, onAddKey(provider: ProviderId): void
 }) {
     const [workflow, setWorkflow] = useState(initial);
     const [selection, setSelection] = useState<Selection>({kind: "step", id: initial.steps[0]!.id});
@@ -224,6 +233,7 @@ function Editor({workflow: initial, settings, api, onClose, onAddKey}: {
                     index={workflow.steps.indexOf(selectedStep)}
                     workflow={workflow}
                     settings={settings}
+                    teach={teach}
                     canRemove={workflow.steps.length > 1}
                     onChange={(values) => changeStep(selectedStep.id, values)}
                     onRemove={() => removeStep(selectedStep.id)}
@@ -325,7 +335,8 @@ function Destination({step, workflow, settings}: {step: WorkflowStep, workflow: 
 
     const seen = [
         ...step.inputs.map((input) => inputName(input, workflow)),
-        ...(step.kind === "browse" ? ["pictures of the pages it uses", "names of your open tabs"] : [])
+        ...(step.kind === "browse" ? ["pictures of the pages it uses", "names of your open tabs"] : []),
+        ...(step.lookup ? ["Passages from your documents"] : [])
     ].map((name, index) => (index === 0 ? name : name[0]!.toLowerCase() + name.slice(1)));
     const target = step.provider === "local" ? "a server outside this computer" : providerNames[step.provider].replace("Your own", "your own");
     return <p className="destination leaves">Sent to {target}: {seen.join(", ") || "nothing yet"}</p>;
@@ -386,8 +397,8 @@ function ModelSettings({step, settings, onChange}: {
 }
 
 /** Everything about one step: its model and settings, what it's told to do, and what its arrows bring it */
-function StepPanel({step, index, workflow, settings, canRemove, onChange, onRemove, onDisconnect, onAddKey}: {
-    step: WorkflowStep, index: number, workflow: Workflow, settings: SettingsInfo, canRemove: boolean,
+function StepPanel({step, index, workflow, settings, teach, canRemove, onChange, onRemove, onDisconnect, onAddKey}: {
+    step: WorkflowStep, index: number, workflow: Workflow, settings: SettingsInfo, teach: TeachInfo, canRemove: boolean,
     onChange(values: Partial<WorkflowStep>): void, onRemove(): void, onDisconnect(from: string): void, onAddKey(provider: ProviderId): void
 }) {
     const label = step.name || `Step ${index + 1}`;
@@ -465,6 +476,26 @@ function StepPanel({step, index, workflow, settings, canRemove, onChange, onRemo
                     </span>
                     <button className="textButton" aria-label={`Remove ${inputName(input, workflow)}`} onClick={() => onDisconnect(input)}>Remove</button>
                 </div>)}
+            </fieldset>
+            <fieldset>
+                <legend>What it knows</legend>
+                {teach.skills.length === 0 && teach.documents.length === 0 && <p className="quiet">
+                    Add skills and documents under Teach, and they can be turned on here.
+                </p>}
+                {teach.skills.map((skill) => <label key={skill.id} className="check">
+                    <input
+                        type="checkbox"
+                        checked={step.skills.includes(skill.id)}
+                        onChange={(event) => onChange({
+                            skills: event.target.checked ? [...step.skills, skill.id] : step.skills.filter((other) => other !== skill.id)
+                        })}
+                    />
+                    Skill: {skill.name}
+                </label>)}
+                {teach.documents.length > 0 && <label className="check">
+                    <input type="checkbox" checked={step.lookup} onChange={(event) => onChange({lookup: event.target.checked})} />
+                    Look things up in my documents
+                </label>}
             </fieldset>
             <fieldset>
                 <legend>Afterwards</legend>
@@ -566,6 +597,7 @@ function StepResult({step, index, result, workflow, settings, api, isLast, isSel
         {result.status === "done" && isOpen && <div className="stepOutput">
             <Markdown text={result.text} onLink={(url) => void api.openLink(url)} />
             <CopyButton text={result.text} />
+            <SaveExample key={result.text} answer={result.text} onSave={(answer) => api.saveStepExample(step.id, answer)} />
         </div>}
     </section>;
 }

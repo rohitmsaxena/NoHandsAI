@@ -1,0 +1,20 @@
+.teachIntro {margin: 4px 0 0}
+.teach section > p {margin: 0 0 8px}
+.teach .addStep {margin-top: 10px}
+.skillName {text-align: left}
+.skillForm {margin-top: 12px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px}
+.skillForm input:not([type=checkbox]) {width: 100%}
+.teachToggle {margin-top: 12px}
+.teachToggle input {margin: 3px 0 0; accent-color: var(--accent)}
+.exampleGroup {border-bottom: 1px solid var(--line); padding: 8px 0}
+.exampleGroup summary {cursor: pointer; font-weight: 500}
+.exampleGroup summary small {margin-left: 6px}
+.exampleRow {display: flex; align-items: start; gap: 8px; margin-top: 10px; padding: 10px 12px; border-radius: 10px; background: var(--field)}
+.exampleRow > div {flex: 1; min-width: 0}
+.exampleRow p {margin: 2px 0 8px; white-space: pre-wrap; overflow-wrap: anywhere}
+.exampleRow p:last-child {margin-bottom: 0}
+.teachButtons {display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; margin-top: 8px}
+.teachButtons .textButton {margin: 0}
+.teachButtons small {color: var(--accent)}
+.correction {display: grid; gap: 8px; justify-items: start; margin-top: 8px}
+.correction textarea {width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--field); color: var(--text); font: inherit; font-size: 13.5px; line-height: 1.45; resize: vertical}
